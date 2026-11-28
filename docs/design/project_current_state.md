@@ -5,6 +5,61 @@ metadata:
   type: project
 ---
 
+## November 28 first friend run — feedback and reopened priorities
+
+Manley reports that announcements, a written reflection and snippets worked on today's run.
+He found the reflection less creative and less connected to music than the previously accepted
+experience. Which phone produced that result and which music service played during the run are
+not yet established. This is field feedback, not proof of complete Spotify/audio/GPS acceptance.
+
+The friend's Android needed substantial vertical scrolling on multiple screens, especially
+Start. Phone model, display size and font settings are unknown. Start currently has mostly fixed
+dimensions plus a short-screen/large-text scroll fallback. Prioritize responsive sizing of
+decorative artwork/spacing and essential controls; retain accessible scrolling when needed,
+rather than reducing the user's system text size or forcing every screen to fit without scroll.
+
+Reflection diagnosis must inspect saved music/evidence and the returned answer before changing
+the accepted writer or song selection. Current optional Musixmatch enrichment is disabled unless
+its account/cost setup is explicitly resolved. An OBSERVED_FALLBACK snippet can accompany an
+ordinary reflection: successful snippet playback alone does not prove rich song material was
+available. Current qualifying music evidence is Spotify-specific; Pandora metadata can appear
+locally without qualifying for the music-linked reflection. Do not attribute today's result to
+either condition without run evidence. No new paid generation or subscription change authorized.
+
+The friend wanted earlier announcements and took walking breaks before the first mile. Current
+Android cadence is a whole-mile on/off setting. Proposed bounded addition: opt-in quarter-mile,
+half-mile or time-based updates, short copy and shared audio ordering to prevent overlapping
+prompts. Exact choices/default remain to be settled; this feedback does not authorize automatic
+pressure whenever a runner slows or stops.
+
+Manley is reopening supportive run/walk assistance despite earlier reluctance toward coaching.
+The useful observation was an attainable next restart point, sometimes after a walking recovery.
+A first experiment could use runner-chosen time/distance intervals with an easy extend/skip.
+Actual tree/landmark instructions need trustworthy route/landmark evidence; existing maps do not
+identify the tree the runner sees, and a GPS slowdown does not establish readiness to restart.
+Do not implement a full adaptive coaching or landmark-navigation feature from this discussion.
+
+Manley wants saved pattern features moved back into active priorities, especially optional
+Solo / partner / group context. This exact input is saved in parked_feature_ideas.md. Legacy
+Java has SOLO/WITH_OTHERS and RunStyle, but Android lacks that field and engine integration.
+Suggested first useful slice is company capture, persistence/recovery and History correction,
+then an evidence-based local context/energy view. Unknown old runs must remain unknown. Current
+Android Energy check-ins already exist; Similar easy runs still depends on hidden Plan fields,
+so replacing Plan with Goal removed new qualifying context for that particular comparison.
+Legacy RunStyle's older Energy/Effort semantics need reconciliation before Android reuse.
+
+Pandora investigation (official sources checked November 28): personalized stations use Thumb
+feedback; a preference for its recommendations is not proof of universal superiority. Direct
+Pandora APIs require approved partner access. First assess consented Android metadata observation
+separately from full playback/snippet support; no Spotify replacement is requested.
+Sources: https://help.pandora.com/s/article/Thumbs-1519949305945?language=en_US
+and https://developer.pandora.com/docs/overview/partner-access/.
+
+Recommended work order: responsive phone-fit fix and existing-run reflection diagnosis;
+earlier announcement controls; company context and one useful local pattern view. Run/walk and
+Pandora feasibility can be developed as bounded follow-ons. Preserve the prior release queue,
+iPhone ownership and public-preview hold. Additional field observations may be appended here.
+
 ## November 28 private friend test and first-open name
 
 Manley asked for an independently prepared Android install for a friend to use on the next
