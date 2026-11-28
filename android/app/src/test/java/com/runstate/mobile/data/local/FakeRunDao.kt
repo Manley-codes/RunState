@@ -138,6 +138,13 @@ open class FakeRunDao : RunDao() {
         return 1
     }
 
+    override suspend fun updateCompletedRunCompany(runId: String, completedState: StoredRunState, company: RunCompany?): Int {
+        val index = inserted.indexOfFirst { it.runId == runId && it.state == completedState }
+        if (index < 0) return 0
+        inserted[index] = inserted[index].copy(runCompany = company)
+        return 1
+    }
+
     override suspend fun deleteFinalizedCompletedRun(runId: String, completedState: StoredRunState): Int {
         duringSavedRunDelete?.invoke()
         failSavedRunDeleteWith?.let { throw it }

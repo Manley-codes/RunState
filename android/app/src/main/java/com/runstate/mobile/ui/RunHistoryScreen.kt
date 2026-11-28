@@ -93,6 +93,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.runstate.mobile.data.local.PostRunEffort
 import com.runstate.mobile.data.local.TelemetryCoverage
 import com.runstate.mobile.data.local.PreRunEnergy
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.data.local.MetricSource
 import com.runstate.mobile.data.local.RunSplitStatus
 import com.runstate.mobile.data.local.RunIntention
@@ -1645,7 +1646,8 @@ internal data class RunHistoryItem(
     /** Trusted saved pace before display-unit conversion or rounding. */
     val paceSecondsPerMeter: Double? = null,
     val reflectionSong: SavedReflectionSong? = null,
-    val goalSummary: String? = null
+    val goalSummary: String? = null,
+    val runCompany: RunCompany? = null
 )
 
 internal sealed interface HistoryRouteDisplay {
@@ -1684,7 +1686,10 @@ internal fun RunHistoryScreen(
     onSelectEffortRating: (String, Int?) -> Unit = { _, _ -> },
     showRecordingSources: Boolean = false,
     onDeleteRun: (suspend (String) -> Boolean)? = null,
-    autoPlayOnExpand: Boolean = com.runstate.mobile.BuildConfig.OWNER_TOOLS_ENABLED
+    autoPlayOnExpand: Boolean = com.runstate.mobile.BuildConfig.OWNER_TOOLS_ENABLED,
+    onSelectCompany: (String, RunCompany?) -> Unit = { _, _ -> },
+    companySavingRunId: String? = null,
+    companyError: Pair<String, String>? = null
 ) {
     val listState = rememberLazyListState()
     val choices = if (showRecordingSources)
@@ -1714,6 +1719,7 @@ internal fun RunHistoryScreen(
     }
     var expandedRunId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingEffortRunId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingCompanyRunId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingEnergyRunId by rememberSaveable { mutableStateOf<String?>(null) }
     var energyEvidenceOpen by rememberSaveable { mutableStateOf(false) }
     var deletingRunId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -2084,6 +2090,10 @@ internal fun RunHistoryScreen(
                         onReplayReflection = { playReflection(item) },
                         onRetryReflection = { onRetryReflection(item.runId) },
                         onEditEffort = { editingEffortRunId = item.runId },
+                        onEditCompany = { editingCompanyRunId = item.runId },
+                        companyEditingEnabled = companySavingRunId == null,
+                        companySaving = companySavingRunId == item.runId,
+                        companyError = companyError?.takeIf { it.first == item.runId }?.second,
                         effortSaving = effortSavingRunId == item.runId,
                         effortError = effortError?.takeIf { it.first == item.runId }?.second,
                         onEditEnergy = { editingEnergyRunId = item.runId },
@@ -2164,6 +2174,18 @@ internal fun RunHistoryScreen(
                 },
                 properties = DialogProperties(dismissOnBackPress = !deletePending,
                     dismissOnClickOutside = !deletePending)
+            )
+        }
+        val editingCompanyItem = availableItems.firstOrNull { it.runId == editingCompanyRunId }
+        if (editingCompanyItem != null) {
+            RunCompanySelectionDialog(
+                selectedCompany = editingCompanyItem.runCompany,
+                enabled = companySavingRunId == null,
+                onDismiss = { editingCompanyRunId = null },
+                onSelect = { company ->
+                    editingCompanyRunId = null
+                    onSelectCompany(editingCompanyItem.runId, company)
+                }
             )
         }
         val editingItem = availableItems.firstOrNull { it.runId == editingEffortRunId }
@@ -2306,6 +2328,10 @@ private fun HistoryRow(
     onReplayReflection: () -> Unit,
     onRetryReflection: () -> Unit,
     onEditEffort: () -> Unit,
+    onEditCompany: () -> Unit,
+    companyEditingEnabled: Boolean,
+    companySaving: Boolean,
+    companyError: String?,
     effortSaving: Boolean,
     effortError: String?,
     onEditEnergy: () -> Unit,
@@ -2570,6 +2596,15 @@ private fun HistoryRow(
                         letterSpacing = 1.1.sp
                     )
                 }
+                TextButton(onClick = onEditCompany, enabled = companyEditingEnabled,
+                    colors = ButtonDefaults.textButtonColors(contentColor = rowMuted),
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("runHistoryCompany:" + item.runId)) {
+                    Text(item.runCompany?.let { "COMPANY · ${it.companyLabel()}" } ?: "COMPANY +",
+                        fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
+                }
+                if (companySaving) Text("Saving company…", color = rowMuted, fontSize = 12.sp)
+                companyError?.let { Text(it, color = rowInk, fontSize = 12.sp, lineHeight = 18.sp) }
                 intentionEffortDescription(item)?.let { description ->
                     Text(description, color = rowInk, fontSize = 13.sp, lineHeight = 20.sp,
                         modifier = Modifier.testTag("runHistoryIntentionEffort:" + item.runId))

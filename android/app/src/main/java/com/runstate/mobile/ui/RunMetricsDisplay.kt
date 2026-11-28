@@ -330,6 +330,7 @@ internal fun historyItemFor(
         activeDurationMillis = storedMetrics?.activeMillis,
         distanceMeters = run.finalDistanceMeters,
         runIntention = run.runIntention,
+        runCompany = run.runCompany,
         routeLabel = run.routeLabel,
         energyQuestionVersion = run.energyQuestionVersion,
         preRunEnergyRecordedAtEpochMillis = run.preRunEnergyRecordedAtEpochMillis,

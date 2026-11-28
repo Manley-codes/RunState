@@ -24,6 +24,11 @@ internal enum class RunMusicPlayerLayout { HEADPHONES, ALBUM }
 /** Static Start artwork only; changing it does not change location or recording behavior. */
 internal enum class StartBackground { HERMANN_PARK, HOUSTON_TRAILS }
 
+/** Distances remain mile-based, matching the existing whole-mile pace and time updates. */
+internal enum class DistanceAnnouncementCadence(val quarterMiles: Int) {
+    QUARTER_MILE(1), HALF_MILE(2), EVERY_MILE(4)
+}
+
 internal const val RUNNER_NAME_MAX_LENGTH = 40
 
 /** A local greeting name, never a provider credential or part of a reflection request. */
@@ -48,7 +53,8 @@ internal data class RunPreferences(
     val cloudReflectionsEnabled: Boolean = true,
     val startBackground: StartBackground = StartBackground.HERMANN_PARK,
     /** null means never set; empty means the runner deliberately chose no name. */
-    val runnerName: String? = null
+    val runnerName: String? = null,
+    val distanceAnnouncementCadence: DistanceAnnouncementCadence = DistanceAnnouncementCadence.EVERY_MILE
 ) {
     init {
         require(!shareMusicInReflection || observeMusic) {
@@ -88,6 +94,9 @@ internal class StoredRunPreferences(
             findSongSnippets = observeMusic && (values.readBoolean(SHARE_MUSIC_IN_REFLECTION) ?: false) &&
                 (values.readBoolean(FIND_SONG_SNIPPETS) ?: false),
             distanceAnnouncements = values.readBoolean(DISTANCE_ANNOUNCEMENTS) ?: true,
+            distanceAnnouncementCadence = values.readString(DISTANCE_ANNOUNCEMENT_CADENCE)?.let { stored ->
+                DistanceAnnouncementCadence.entries.firstOrNull { it.name == stored }
+            } ?: DistanceAnnouncementCadence.EVERY_MILE,
             appearance = values.readString(RUN_APPEARANCE)?.let { stored ->
                 RunAppearance.entries.firstOrNull { it.name == stored }
             } ?: RunAppearance.NIGHT,
@@ -112,6 +121,7 @@ internal class StoredRunPreferences(
             DISTANCE_ANNOUNCEMENTS to preferences.distanceAnnouncements,
             CLOUD_REFLECTIONS to preferences.cloudReflectionsEnabled
         ), mapOf(RUN_APPEARANCE to preferences.appearance.name,
+            DISTANCE_ANNOUNCEMENT_CADENCE to preferences.distanceAnnouncementCadence.name,
             MUSIC_PLAYER_LAYOUT to preferences.musicPlayerLayout.name,
             START_BACKGROUND to preferences.startBackground.name,
             RUNNER_NAME to preferences.runnerName?.let(::normalizeRunnerName))))
@@ -130,6 +140,7 @@ internal class StoredRunPreferences(
         const val CAPTURE_WEATHER = "capture_weather"
         const val FIND_SONG_SNIPPETS = "find_song_snippets"
         const val DISTANCE_ANNOUNCEMENTS = "distance_announcements"
+        const val DISTANCE_ANNOUNCEMENT_CADENCE = "distance_announcement_cadence"
         const val CLOUD_REFLECTIONS = "cloud_reflections_enabled"
         const val RUN_APPEARANCE = "run_appearance"
         const val MUSIC_PLAYER_LAYOUT = "music_player_layout"

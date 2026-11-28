@@ -7,6 +7,58 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RunPreferencesTest {
+    @Test fun announcementCadenceDefaultsToEveryMileAndNeverTurnsAnExistingOffChoiceOn() {
+        val values = FakeValues(mutableMapOf("distance_announcements" to false))
+        assertEquals(DistanceAnnouncementCadence.EVERY_MILE, RunPreferences().distanceAnnouncementCadence)
+        for (stored in listOf(null, "retired-cadence")) {
+            if (stored == null) values.savedStrings.remove("distance_announcement_cadence")
+            else values.savedStrings["distance_announcement_cadence"] = stored
+            val loaded = StoredRunPreferences(values).load()
+            assertEquals(DistanceAnnouncementCadence.EVERY_MILE, loaded.distanceAnnouncementCadence)
+            assertFalse(loaded.distanceAnnouncements)
+        }
+        assertEquals(0, values.commits)
+    }
+
+    @Test fun announcementCadencesSurviveReopeningWithExistingConsentAndOffChoiceIntact() {
+        val values = FakeValues()
+        val before = RunPreferences(observeMusic = true, shareMusicInReflection = true,
+            captureWeather = true, appearance = RunAppearance.DAY, distanceAnnouncements = false)
+        StoredRunPreferences(values).save(before)
+        val booleansBefore = values.saved.toMap()
+        DistanceAnnouncementCadence.entries.forEach { cadence ->
+            StoredRunPreferences(values).save(before.copy(distanceAnnouncementCadence = cadence))
+            assertEquals(cadence.name, values.savedStrings["distance_announcement_cadence"])
+            assertEquals(before.copy(distanceAnnouncementCadence = cadence), StoredRunPreferences(values).load())
+            assertEquals(booleansBefore, values.saved)
+        }
+    }
+
+    @Test fun turningAnnouncementsOffAndBackOnRemembersTheirCadence() {
+        val values = FakeValues()
+        val store = StoredRunPreferences(values)
+        val selected = RunPreferences(distanceAnnouncementCadence = DistanceAnnouncementCadence.HALF_MILE)
+        store.save(selected)
+        store.save(store.load().copy(distanceAnnouncements = false))
+        assertEquals(selected.copy(distanceAnnouncements = false), StoredRunPreferences(values).load())
+        store.save(store.load().copy(distanceAnnouncements = true))
+        assertEquals(selected, StoredRunPreferences(values).load())
+    }
+
+    @Test fun failedAnnouncementCadenceSaveRetainsPreviousCadenceAndQuietChoice() {
+        val values = FakeValues()
+        val store = StoredRunPreferences(values)
+        val before = RunPreferences(distanceAnnouncementCadence = DistanceAnnouncementCadence.HALF_MILE,
+            distanceAnnouncements = false, observeMusic = true)
+        store.save(before)
+        values.acceptCommit = false
+        assertThrows(IllegalStateException::class.java) {
+            store.save(before.copy(distanceAnnouncementCadence = DistanceAnnouncementCadence.QUARTER_MILE,
+                distanceAnnouncements = true))
+        }
+        assertEquals(before, StoredRunPreferences(values).load())
+    }
+
     @Test fun greetingNameDefaultsUnsetAndSurvivesReopeningWithoutChangingOtherChoices() {
         val values = FakeValues(mutableMapOf("observe_music" to true))
         val store = StoredRunPreferences(values)

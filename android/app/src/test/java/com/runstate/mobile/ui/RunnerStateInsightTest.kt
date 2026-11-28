@@ -4,6 +4,7 @@ import com.runstate.mobile.data.local.MetricSource
 import com.runstate.mobile.data.local.PreRunEnergy
 import com.runstate.mobile.data.local.ReflectionBranch
 import com.runstate.mobile.data.local.RunIntention
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.data.local.TelemetryCoverage
 import com.runstate.mobile.data.local.PostRunEffort
 import org.junit.Assert.assertEquals
@@ -14,6 +15,61 @@ import org.junit.Test
 import java.util.Locale
 
 class RunnerStateInsightTest {
+    @Test
+    fun `company counts require three paired current answers and retain missing coverage`() {
+        val rows = listOf(currentRun(1), currentRun(2), currentRun(3).copy(energy = ReflectionBranch.SPENT),
+            currentRun(4).copy(energy = null), currentRun(5).copy(preRunEnergy = null))
+            .map { it.copy(runCompany = RunCompany.SOLO) } + currentRun(6)
+        val foundation = runnerEnergyFoundationFor(rows)
+        val solo = foundation.companySummaries.first { it.company == RunCompany.SOLO }
+        assertEquals(5, solo.runCount)
+        assertEquals(3, solo.pairedRunCount)
+        assertEquals(1, solo.spentRuns)
+        assertEquals(2, solo.feelingGoodRuns)
+        assertTrue(solo.hasEnoughRuns)
+        assertEquals(1, foundation.missingCompanyRunCount)
+        val fewer = companyEnergySummariesFor(rows.drop(1)).first()
+        assertFalse(fewer.hasEnoughRuns)
+        assertNull(fewer.description)
+    }
+
+    @Test
+    fun `company corrections recompute counts and clearing never becomes solo`() {
+        val rows = (1..3).map { currentRun(it).copy(runCompany = RunCompany.PARTNER) }
+        assertEquals(3, companyEnergySummariesFor(rows).first { it.company == RunCompany.PARTNER }.pairedRunCount)
+        val corrected = rows.mapIndexed { i, row -> if (i == 0) row.copy(runCompany = null) else row }
+        val foundation = runnerEnergyFoundationFor(corrected)
+        assertEquals(1, foundation.missingCompanyRunCount)
+        assertEquals(0, foundation.companySummaries.first { it.company == RunCompany.SOLO }.runCount)
+        assertNull(foundation.companySummaries.first { it.company == RunCompany.PARTNER }.description)
+    }
+
+    @Test
+    fun `company grouping excludes samples duplicates old wording unfinalized rows and unknown answers`() {
+        val good = (1..3).map { currentRun(it).copy(runCompany = RunCompany.GROUP) }
+        val excluded = listOf(currentRun(4).copy(isTestData = true),
+            currentRun(5).copy(metricSource = MetricSource.FIXTURE),
+            currentRun(6).copy(isGpsRun = false), currentRun(7).copy(insightEligible = false),
+            currentRun(8).copy(energyQuestionVersion = null), currentRun(9), currentRun(9))
+            .map { it.copy(runCompany = RunCompany.GROUP) }
+        val incomplete = listOf(currentRun(10).copy(postRunEnergyQuestionVersion = null),
+            currentRun(11).copy(energy = ReflectionBranch.NO_SELECTION))
+            .map { it.copy(runCompany = RunCompany.GROUP) }
+        val group = companyEnergySummariesFor(good + excluded + incomplete).last()
+        assertEquals(5, group.runCount)
+        assertEquals(3, group.pairedRunCount)
+        assertEquals(3, group.feelingGoodRuns)
+    }
+
+    @Test
+    fun `company cohorts stay within the latest twenty genuine GPS runs`() {
+        val recentUnknown = (1..20).map { currentRun(it) }
+        val olderPaired = (21..23).map { currentRun(it).copy(runCompany = RunCompany.SOLO) }
+        val foundation = runnerEnergyFoundationFor(recentUnknown + olderPaired)
+        assertEquals(20, foundation.missingCompanyRunCount)
+        assertTrue(foundation.companySummaries.all { it.runCount == 0 && it.description == null })
+    }
+
     @Test
     fun `fewer than three paired runs stays silent`() {
         assertNull(runnerStateInsightFor(emptyList()))

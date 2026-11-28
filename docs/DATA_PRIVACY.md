@@ -24,6 +24,12 @@ the Start greeting. It is not sent in reflection requests or used to create an a
 edited or cleared in the same setting; like other ordinary preferences, it is eligible for Android
 backup under the existing rules.
 
+Optional running company (Solo, partner or group, added November 28) is saved with the run in
+the local database. It records no other person's identity. History can correct or clear it;
+older runs remain unknown until deliberately edited. Local Energy summaries use saved check-ins
+and do not send company to the backend, Anthropic, or speech. Changing it does not regenerate a
+saved reflection. The choice resets for the next run rather than becoming a permanent default.
+
 Location permission supports GPS preparation while Start is visible and recording during a
 deliberately started run. An active run uses a foreground service and can continue with the
 screen off. The music listener uses Android media sessions after notification access is granted;
@@ -45,7 +51,7 @@ does not enable run music observation.
 | Spotify controls | Spotify's installed player, login and App Remote SDK handle connection, metadata/artwork and playback commands. | Deliberate connection and music controls; connecting does not enable RunState's music-sharing choice. Spotify's own data handling must also be covered in the release review. |
 
 The reflection request does **not** contain raw GPS routes, note text, route labels, shoe data,
-intention, numeric Effort, artwork or recorded audio. The finishing Energy answer selects one
+intention, running company, numeric Effort, artwork or recorded audio. The finishing Energy answer selects one
 of the returned reflection branches locally; the selected text sent for speech may express it.
 
 Musixmatch's bounded song excerpts/quotes can enter Anthropic's song study. LRCLIB timed lyrics

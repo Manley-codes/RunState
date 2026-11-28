@@ -1,6 +1,7 @@
 package com.runstate.mobile.run
 
 import com.runstate.mobile.data.local.RunEntity
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.data.local.PreRunEnergy
 import com.runstate.mobile.data.local.RunIntention
 import com.runstate.mobile.data.local.RunTrackingMode
@@ -61,7 +62,8 @@ internal class PreparedRunFactory(
         runIntention: RunIntention? = null,
         routeLabel: String? = null,
         preRunEnergyRecordedAtEpochMillis: Long? = null,
-        goal: RunGoal? = null
+        goal: RunGoal? = null,
+        company: RunCompany? = null
     ): RunEntity {
         require(!musicReflectionSharingAllowed || musicObservationRequested) {
             "Music reflection sharing requires this run's music observation opt-in."
@@ -99,7 +101,8 @@ internal class PreparedRunFactory(
             preRunEnergyRecordedAtEpochMillis = preRunEnergyRecordedAtEpochMillis,
             goalDistanceMeters = (goal as? RunGoal.Distance)?.meters,
             goalActiveMillis = (goal as? RunGoal.Time)?.activeMillis,
-            energyQuestionVersion = RunEntity.CURRENT_ENERGY_QUESTION_VERSION
+            energyQuestionVersion = RunEntity.CURRENT_ENERGY_QUESTION_VERSION,
+            runCompany = company
         )
     }
 

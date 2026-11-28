@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.isDisplayed
@@ -41,6 +42,7 @@ import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -100,6 +102,7 @@ import com.runstate.mobile.data.local.ReflectionBranch
 import com.runstate.mobile.data.local.PostRunEffort
 import com.runstate.mobile.data.local.PreRunEnergy
 import com.runstate.mobile.data.local.RunIntention
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.data.local.MetricSource
 import com.runstate.mobile.data.local.RunSplitStatus
 import com.runstate.mobile.data.local.TelemetryCoverage
@@ -1965,6 +1968,137 @@ class RunStateScreenTest {
         }
     }
 
+    @Test fun gpsRootCompanySurvivesCountdownRecreationAndClearsForTheNextRun() {
+        GpsStartRootHarness(managedCountdown = true).use { root ->
+            composeTestRule.mainClock.autoAdvance = true
+            openCompanyFromSettings()
+            composeTestRule.onNodeWithTag("runCompanyChoice:GROUP").performClick()
+            composeTestRule.onNodeWithTag("runSettingsCompany").assertTextContains("Group")
+            composeTestRule.onNodeWithTag(SETTINGS_DONE_TAG).performClick()
+            composeTestRule.mainClock.autoAdvance = false
+            // Closing Settings resumes its suspended GPS preview asynchronously. Settle
+            // that separate transition before the restoration helper counts registrations.
+            awaitGpsRoot { root.source.activeListeners == 1 &&
+                composeTestRule.onAllNodesWithTag(START_RUN_BUTTON_TAG).fetchSemanticsNodes().isNotEmpty() }
+            root.restoreComposition(expectWarmup = true)
+            root.tapStart()
+            root.awaitManagedDigit(10)
+            root.restoreComposition(expectWarmup = false)
+            root.tickManaged(10)
+            root.awaitManagedRun()
+            val first = root.storedRun()
+            assertEquals(RunCompany.GROUP, first.runCompany)
+
+            // Finish through the real controls. Only the GPS/voice boundaries are fake;
+            // the official row, short-run choice, finalization and next draft are real.
+            // Pause's caption is a separate, non-clickable Text beneath its circle.
+            // Tap the actual accessible control, after the countdown handoff enables it.
+            awaitGpsRoot {
+                composeTestRule.onAllNodesWithContentDescription("Pause run").fetchSemanticsNodes()
+                    .any { SemanticsProperties.Disabled !in it.config }
+            }
+            composeTestRule.onNodeWithContentDescription("Pause run").assertIsEnabled().performClick()
+            awaitGpsRoot {
+                composeTestRule.onAllNodesWithContentDescription("Resume run").fetchSemanticsNodes()
+                    .any { SemanticsProperties.Disabled !in it.config }
+            }
+            assertEquals(StoredRunState.PAUSED, root.storedRun().state)
+            // Resume is available as soon as Pause saves; Finish intentionally waits
+            // for the 380ms pause layout to settle. Drive frames until that real gate opens.
+            awaitGpsRoot {
+                composeTestRule.onAllNodesWithTag(HOLD_TO_STOP_TAG).fetchSemanticsNodes()
+                    .any { SemanticsProperties.Disabled !in it.config }
+            }
+            composeTestRule.onNodeWithTag(HOLD_TO_STOP_TAG).assertIsEnabled().performTouchInput { down(center) }
+            composeTestRule.mainClock.advanceTimeBy(HOLD_TO_STOP_MILLIS + 100L)
+            composeTestRule.onNodeWithTag(HOLD_TO_STOP_TAG).performTouchInput { up() }
+            awaitGpsRoot {
+                composeTestRule.onAllNodesWithText("Save run").fetchSemanticsNodes()
+                    .any { SemanticsProperties.Disabled !in it.config }
+            }
+            composeTestRule.onNodeWithText("Save this short run?").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Save run").assertIsEnabled().performClick()
+            awaitGpsRoot {
+                composeTestRule.onAllNodesWithTag(RUN_COMPLETE_SAVE_ACTIVITY_TAG).fetchSemanticsNodes()
+                    .any { SemanticsProperties.Disabled !in it.config }
+            }
+            composeTestRule.mainClock.autoAdvance = true
+            composeTestRule.onNodeWithTag(RUN_COMPLETE_SAVE_ACTIVITY_TAG).assertIsDisplayed().assertIsEnabled().performClick()
+            awaitGpsRoot {
+                composeTestRule.onAllNodesWithTag(RUN_ACTIVITY_RECAP_TAG).fetchSemanticsNodes().isNotEmpty() &&
+                    composeTestRule.onAllNodesWithText("Done").fetchSemanticsNodes()
+                        .any { SemanticsProperties.Disabled !in it.config }
+            }
+            // Done is the fixed recap footer, outside the scrolling details.
+            composeTestRule.onNodeWithText("Done").assertIsDisplayed().assertIsEnabled().performClick()
+            awaitGpsRoot {
+                composeTestRule.onAllNodesWithTag(START_RUN_SETTINGS_TAG).fetchSemanticsNodes()
+                    .any { SemanticsProperties.Disabled !in it.config }
+            }
+            openCompanyFromSettings()
+            composeTestRule.onNodeWithTag("runCompanyClear").assertIsSelected()
+            composeTestRule.onNodeWithText(CANCEL).performClick()
+            composeTestRule.onNodeWithTag(SETTINGS_DONE_TAG).performClick()
+            composeTestRule.mainClock.autoAdvance = false
+            awaitGpsRoot {
+                composeTestRule.onAllNodesWithTag(START_RUN_BUTTON_TAG).fetchSemanticsNodes()
+                    .any { SemanticsProperties.Disabled !in it.config }
+            }
+            root.tapStart()
+            root.awaitManagedDigit(10)
+            root.tickManaged(10)
+            awaitGpsRoot { root.durableStarts == 2 && root.admission() is RunAdmission.RunInProgress }
+            assertNull(root.storedRun().runCompany)
+            assertEquals(2, root.rowCount())
+            val savedFirst = root.savedRun(first.runId)
+            assertEquals(StoredRunState.COMPLETED, savedFirst.state)
+            assertTrue(savedFirst.activityFinalized)
+            assertEquals(RunCompany.GROUP, savedFirst.runCompany)
+        }
+    }
+
+    @Test fun gpsRootCompanyCancelDoesNotInventAChoiceOrLoseAnExplicitDraft() {
+        GpsStartRootHarness(managedCountdown = true).use { root ->
+            composeTestRule.mainClock.autoAdvance = true
+            openCompanyFromSettings()
+            composeTestRule.onNodeWithTag("runCompanyClear").assertIsSelected()
+            composeTestRule.onNodeWithText(CANCEL).performClick()
+            composeTestRule.onNodeWithTag("runSettingsCompany").assertTextContains("Not set")
+            composeTestRule.onNodeWithTag("runSettingsCompany").performClick()
+            composeTestRule.onNodeWithTag("runCompanyChoice:PARTNER").performClick()
+            composeTestRule.onNodeWithTag(SETTINGS_DONE_TAG).performClick()
+            composeTestRule.mainClock.autoAdvance = false
+            root.tapStart()
+            root.awaitManagedDigit(10)
+            composeTestRule.onNodeWithText(CANCEL).performClick()
+            awaitGpsRoot { root.admission() == RunAdmission.ReadyForCountdown &&
+                root.managedOwner?.state?.value?.active == false && root.source.activeListeners == 1 &&
+                composeTestRule.onAllNodesWithTag(START_RUN_BUTTON_TAG).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(0, root.rowCount())
+            root.restoreComposition(expectWarmup = true)
+            composeTestRule.mainClock.autoAdvance = true
+            openCompanyFromSettings()
+            composeTestRule.onNodeWithTag("runCompanyChoice:PARTNER").assertIsSelected()
+            composeTestRule.onNodeWithText(CANCEL).performClick()
+            composeTestRule.onNodeWithTag("runSettingsCompany").assertTextContains("Partner")
+            composeTestRule.onNodeWithTag(SETTINGS_DONE_TAG).performClick()
+            composeTestRule.mainClock.autoAdvance = false
+            root.tapStart()
+            root.awaitManagedDigit(10)
+            root.tickManaged(10)
+            root.awaitManagedRun()
+            assertEquals(RunCompany.PARTNER, root.storedRun().runCompany)
+            assertEquals(2, root.serviceStarts)
+            assertEquals(1, root.durableStarts)
+        }
+    }
+
+    private fun openCompanyFromSettings() {
+        composeTestRule.onNodeWithTag(START_RUN_SETTINGS_TAG).performClick()
+        composeTestRule.onNodeWithTag("runSettingsCompany").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("runCompanyDialog").assertIsDisplayed()
+    }
+
     /** Synthetic fixes and isolated Room exercise the real root without requesting device GPS. */
     private inner class GpsStartRootHarness(
         val source: ControlledGpsStartSource = ControlledGpsStartSource(),
@@ -2014,7 +2148,7 @@ class RunStateScreenTest {
                         lifecycleOwner.lifecycle, completionSpeakerFactory = { silentSpeaker },
                         countdownSpeakerFactory = if (countdownVoice == null) null else ({ countdownVoice }),
                         musicAccessProvider = { false }, gpsPreviewSourceOverride = source,
-                        gpsLocationReady = { locationReady && source.currentAvailability == GpsPreviewAvailability.READY }, startGpsRun = { _, _, _, _, _, _, _, _, _ ->
+                        gpsLocationReady = { locationReady && source.currentAvailability == GpsPreviewAvailability.READY }, startGpsRun = { _, _, _, _, _, _, _, _, _, _ ->
                             listenersAtHandoff += source.activeListeners
                             rowsAtHandoff += rowCount()
                             serviceStarts++
@@ -2023,7 +2157,7 @@ class RunStateScreenTest {
                                 throw IllegalStateException("Synthetic service launch failure")
                             }
                         }, runCountdown = managedOwner,
-                        dispatchGpsCountdown = { _, token, energy, observe, share, snippets, intention, route, energyTime, goal ->
+                        dispatchGpsCountdown = { _, token, energy, observe, share, snippets, intention, route, energyTime, goal, company ->
                             val owner = requireNotNull(managedOwner)
                             serviceStarts++
                             trackingState.value = RunTrackingServiceState.Countdown
@@ -2031,7 +2165,7 @@ class RunStateScreenTest {
                                 val started = owner.execute(token, intro = managedIntroduction, cue = {}) {
                                     trackingState.value = RunTrackingServiceState.Starting
                                     val session = coordinator.requestStart(energy, RunTrackingMode.GPS,
-                                        observe, share, snippets, intention, route, energyTime, goal).await()
+                                        observe, share, snippets, intention, route, energyTime, goal, company).await()
                                     durableStarts++
                                     trackingState.value = RunTrackingServiceState.Tracking(session.runId)
                                 }
@@ -2111,6 +2245,7 @@ class RunStateScreenTest {
             return runBlocking { result.await() }
         }
         fun storedRun() = runBlocking { database.runDao().findActiveRuns().single() }
+        fun savedRun(id: String) = runBlocking { requireNotNull(database.runDao().findById(id)) }
         fun rowCount() = runBlocking { database.runDao().countRuns() }
         fun restoreComposition(expectWarmup: Boolean) {
             val entriesBefore = compositionEntries

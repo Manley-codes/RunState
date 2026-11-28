@@ -33,6 +33,7 @@ import com.runstate.mobile.data.local.MetricSource
 import com.runstate.mobile.data.local.PreRunEnergy
 import com.runstate.mobile.data.local.ReflectionBranch
 import com.runstate.mobile.data.local.RunIntention
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.data.local.EffortRatingScale
 import com.runstate.mobile.data.local.effortScaleForEditing
 import com.runstate.mobile.data.local.TelemetryCoverage
@@ -136,10 +137,41 @@ internal data class RunnerEnergyFoundation(
     val earlierInsight: RunnerStateInsight?
 ) {
     val numericEffortCount: Int get() = runs.count { it.numericEffort() != null }
+    val companySummaries: List<RunnerCompanyEnergySummary> get() = companyEnergySummariesFor(runs)
+    val missingCompanyRunCount: Int get() = runs.count { it.runCompany == null }
     val coverageDescription: String get() = if (runs.isEmpty())
         "No runs with the current questions yet. Your earlier answers stay as recorded."
     else "${pairedRuns.size} of ${runs.size} recent runs with the " +
         "current questions have both Energy answers; $numericEffortCount have Effort."
+}
+
+/** Counts of current self-reported finishes; company is context, never an explanation or ranking. */
+internal data class RunnerCompanyEnergySummary(
+    val company: RunCompany,
+    val runCount: Int,
+    val pairedRunCount: Int,
+    val spentRuns: Int,
+    val feelingGoodRuns: Int,
+    val poweredUpRuns: Int
+) {
+    val hasEnoughRuns: Boolean get() = pairedRunCount >= MINIMUM_PAIRED_RUNS
+    val description: String? get() = if (!hasEnoughRuns) null else
+        "Reported finishes: Spent $spentRuns · Feeling Good $feelingGoodRuns · Powered Up $poweredUpRuns."
+    val coverageDescription: String get() =
+        "$pairedRunCount of $runCount runs have start and finish Energy." +
+            if (hasEnoughRuns) "" else " Add start and finish Energy to 3 runs to see this summary."
+}
+
+internal fun companyEnergySummariesFor(items: List<RunHistoryItem>): List<RunnerCompanyEnergySummary> {
+    val current = recentGenuineGpsRuns(items).filter { it.energyQuestionVersion == CURRENT_ENERGY_VERSION }
+    return RunCompany.entries.map { company ->
+        val group = current.filter { it.runCompany == company }
+        val paired = group.filter { it.hasCurrentEnergyPair() }
+        RunnerCompanyEnergySummary(company, group.size, paired.size,
+            paired.count { it.energy == ReflectionBranch.SPENT },
+            paired.count { it.energy == ReflectionBranch.FEELING_GOOD },
+            paired.count { it.energy == ReflectionBranch.POWERED_UP })
+    }
 }
 
 /** Similar length/time on the same runner-named route, not a route-match or improvement claim. */
@@ -391,6 +423,23 @@ internal fun RunnerEnergyEvidenceSheet(foundation: RunnerEnergyFoundation, onDis
                 if (rows.isNotEmpty()) Text(dateSpan(rows), modifier = Modifier.padding(top = 10.dp),
                     fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
+            if (!comparing) {
+                item {
+                    Text("Company & Energy", fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.semantics { heading() })
+                    Text("${foundation.runs.size - foundation.missingCompanyRunCount} of ${foundation.runs.size} recent runs " +
+                        "have company recorded.",
+                        fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                items(foundation.companySummaries, key = { "company:" + it.company.name }) { summary ->
+                    Column(Modifier.fillMaxWidth().testTag("runnerEnergyCompany:" + summary.company.name),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(summary.company.companyLabel(), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        summary.description?.let { Text(it, fontSize = 13.sp, lineHeight = 19.sp) }
+                        Text(summary.coverageDescription, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                }
+            }
             items(rows, key = { it.runId }) { row -> EnergyEvidenceRow(row) }
             item {
                 Text("From your saved check-ins", fontSize = 12.sp,
@@ -410,6 +459,7 @@ private fun EnergyEvidenceRow(row: RunHistoryItem) {
         Text("Start · ${row.preRunEnergy?.displayLabel() ?: "Not recorded"}    Finish · ${row.energy.answerLabel()}",
             fontSize = 13.sp, lineHeight = 19.sp)
         Text("Effort · ${historyEffortLabel(row)}", fontSize = 13.sp)
+        Text("Company · ${row.runCompany?.companyLabel() ?: "Not recorded"}", fontSize = 13.sp)
         intentionEffortDescription(row)?.let { Text(it, fontSize = 13.sp, lineHeight = 19.sp) }
         if (row.energy != null) {
             Text(energyAnswerTimingDescription(row), fontSize = 11.sp, lineHeight = 16.sp)

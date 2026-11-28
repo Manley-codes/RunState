@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
@@ -110,6 +111,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import com.runstate.mobile.R
@@ -325,8 +327,7 @@ internal fun StartRunScreen(
                 rootBounds = bounds
             }
     ) {
-        val spacious = maxHeight >= 800.dp && maxWidth >= 360.dp
-        val agentRingSize = (if (spacious) 264.dp else 242.dp).coerceAtMost(maxWidth - 96.dp)
+        val maximumRingSize = 264.dp.coerceAtMost(maxWidth - 96.dp)
         val energyEntryDistancePx = with(LocalDensity.current) { maxWidth.toPx() }
         val wholeStackScroll = rememberScrollState()
         val gpsStatus = when {
@@ -345,15 +346,20 @@ internal fun StartRunScreen(
             // The five destinations stay in their own fixed space below it.
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val contentHeight = maxHeight
-                Column(
+                // This is the space left AFTER navigation and the caller's system insets.
+                // Compress illustration and gaps first; never override the user's text size.
+                val room = ((contentHeight - 520.dp) / 280.dp).coerceIn(0f, 1f)
+                fun fitted(compact: Dp, full: Dp) = compact + (full - compact) * room
+                StartWelcomeBody(
                     modifier = Modifier.fillMaxWidth()
                         .testTag(START_RUN_FALLBACK_SCROLL_TAG)
                         .verticalScroll(wholeStackScroll)
                         .heightIn(min = contentHeight)
                         .padding(horizontal = 20.dp)
-                        .padding(top = 16.dp, bottom = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Top
+                        .padding(top = fitted(8.dp, 16.dp), bottom = 4.dp),
+                    maximumRingSize = maximumRingSize,
+                    welcomeGap = fitted(4.dp, 6.dp),
+                    footerGap = fitted(8.dp, 12.dp)
                 ) {
                     Column(Modifier.fillMaxWidth().testTag(START_RUN_UPPER_CONTENT_TAG)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -367,10 +373,12 @@ internal fun StartRunScreen(
                                 modifier = Modifier.weight(1f).testTag(START_RUN_STATUS_TAG))
                         }
                         if (trailBrowserAvailable) {
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(fitted(8.dp, 16.dp)))
                             ExploreTrailsCard(
                                 enabled = actionsEnabled && !setupLoading,
-                                imageSize = if (spacious) 96.dp else 80.dp,
+                                imageSize = fitted(48.dp, 96.dp),
+                                contentPadding = fitted(10.dp, 14.dp),
+                                itemGap = fitted(10.dp, 16.dp),
                                 onClick = { exploredTrailId = null; trailsOpen = true }
                             )
                         }
@@ -383,10 +391,10 @@ internal fun StartRunScreen(
                             gpsMessage = gpsMessage
                         )
                     }
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
                         StartWelcomeVisualizer(
                             selectedEnergy = selectedPreRunEnergy,
-                            ringSize = agentRingSize,
+                            ringSize = maxHeight,
                             phase = ringPhase,
                             intakeTime = { if (intake != null) intakeTime.value else null },
                             ringModifier = Modifier.onGloballyPositioned { coordinates ->
@@ -401,7 +409,8 @@ internal fun StartRunScreen(
                             musicEnabled = actionsEnabled && !setupLoading && !musicConnecting &&
                                 (musicConnected || musicConnectionAvailable)
                         )
-                        Spacer(Modifier.height(6.dp))
+                    }
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = startGreeting(greetingHour, runnerName, BuildConfig.OWNER_TOOLS_ENABLED),
                             color = StartInk, fontSize = 28.sp, lineHeight = 34.sp,
@@ -419,7 +428,7 @@ internal fun StartRunScreen(
                                     if (selectedPreRunEnergy == null)
                                         contentDescription = "How’s your energy today? Optional"
                                 })
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(fitted(8.dp, 16.dp)))
                         PreRunEnergyChoices(
                             selected = selectedPreRunEnergy,
                             onSelect = selection@{ energy ->
@@ -458,14 +467,14 @@ internal fun StartRunScreen(
                             }
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
                     StartFooter(
                         onStart = onStart,
                         enabled = actionsEnabled && !setupLoading,
                         gpsSelected = gpsSelected,
                         energySelected = selectedPreRunEnergy != null,
                         phase = ringPhase,
-                        entryTime = { energyEntryTime.value }
+                        entryTime = { energyEntryTime.value },
+                        dialTargetSize = fitted(112.dp, 140.dp)
                     )
                 }
             }
@@ -514,6 +523,41 @@ internal fun StartRunScreen(
             },
             onDistanceUnitChanged = { goalEditorUnit = it }
         )
+    }
+}
+
+/**
+ * Reserve the actual measured text, Energy and Start controls before sizing the illustration.
+ * Measuring avoids guesses about wrapped greetings, setup notices, or accessibility text. If
+ * those plus the smallest illustration cannot fit, the enclosing scroll surface keeps them all.
+ */
+@Composable
+private fun StartWelcomeBody(
+    maximumRingSize: Dp,
+    welcomeGap: Dp,
+    footerGap: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val natural = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+        val upper = measurables[0].measure(natural)
+        val welcome = measurables[2].measure(natural)
+        val footer = measurables[3].measure(natural)
+        val welcomeGapPx = welcomeGap.roundToPx()
+        val footerGapPx = footerGap.roundToPx()
+        val reservedHeight = upper.height + welcome.height + footer.height + welcomeGapPx + footerGapPx
+        val maximumRingPx = maximumRingSize.roundToPx()
+        val ringHeight = (constraints.minHeight - reservedHeight)
+            .coerceIn(96.dp.roundToPx().coerceAtMost(maximumRingPx), maximumRingPx)
+        val ring = measurables[1].measure(natural.copy(minHeight = ringHeight, maxHeight = ringHeight))
+        layout(constraints.maxWidth, (reservedHeight + ring.height).coerceAtLeast(constraints.minHeight)) {
+            upper.placeRelative(0, 0)
+            ring.placeRelative(0, upper.height)
+            val welcomeTop = upper.height + ring.height + welcomeGapPx
+            welcome.placeRelative(0, welcomeTop)
+            footer.placeRelative(0, welcomeTop + welcome.height + footerGapPx)
+        }
     }
 }
 
@@ -914,7 +958,13 @@ internal fun ReflectionConnectionDialog(
 }
 
 @Composable
-private fun ExploreTrailsCard(enabled: Boolean, imageSize: Dp, onClick: () -> Unit) {
+private fun ExploreTrailsCard(
+    enabled: Boolean,
+    imageSize: Dp,
+    contentPadding: Dp,
+    itemGap: Dp,
+    onClick: () -> Unit
+) {
     Box(
         modifier = Modifier.fillMaxWidth()
             .shadow(8.dp, RoundedCornerShape(24.dp), clip = false,
@@ -927,8 +977,8 @@ private fun ExploreTrailsCard(enabled: Boolean, imageSize: Dp, onClick: () -> Un
             .semantics(mergeDescendants = true) { contentDescription = "Explore trails" }
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(contentPadding),
+            horizontalArrangement = Arrangement.spacedBy(itemGap),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Image(painterResource(R.drawable.trail_terry_hershey_photo), contentDescription = null,
@@ -1013,51 +1063,48 @@ private fun PreRunEnergyChoices(
     entryDistancePx: Float,
     onTileBounds: (PreRunEnergy, Rect) -> Unit
 ) {
-    // Reserve the caption plus wrapped larger text without shifting the layout after selection.
-    val tileHeight = 82.dp + 90.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
     Column(modifier = Modifier.testTag(START_ENERGY_CHOICES_TAG)
         .then(if (selected == null) Modifier.semantics {
             contentDescription = "Physical energy now, optional"
         } else Modifier),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        // Keep the reserved Energy space stable while the tiles leave for the agent.
-        Box(Modifier.fillMaxWidth().height(tileHeight).testTag(START_ENERGY_CUE_TAG),
+        // Let the longest wrapped label/caption set one common height. Keep the hidden,
+        // noninteractive row measured after selection so the intake never moves Start.
+        Box(Modifier.fillMaxWidth().height(IntrinsicSize.Min).testTag(START_ENERGY_CUE_TAG),
             contentAlignment = Alignment.Center) {
-            if (selected == null || intake != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .graphicsLayer { alpha = if (selected == null) 1f else 0f }
-                        .then(if (selected != null) Modifier.clearAndSetSemantics {} else Modifier),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    StartEnergyLevels.forEachIndexed { index, energy ->
-                        EnergyTile(
-                            energy = energy,
-                            onClick = { onSelect(energy) },
-                            selected = false,
-                            enabled = enabled && selected == null,
-                            modifier = Modifier.weight(1f)
-                                .onGloballyPositioned {
-                                    onTileBounds(energy, it.boundsInRoot())
-                                }
-                                .graphicsLayer {
-                                    // One shared clock: Low, Moderate, High enter 120ms apart.
-                                    // Read the clock here so movement updates the layer, not the
-                                    // layout or tile contents on every frame.
-                                    val progress = ((entryTime() - index * 120f) / 680f).coerceIn(0f, 1f)
-                                    val settled = EnergyEntryEase.transform(progress)
-                                    translationX = entryDistancePx * (1f - settled)
-                                    rotationZ = 4f * (1f - settled)
-                                    alpha = (progress / 0.22f).coerceIn(0f, 1f)
-                                },
-                            tag = if (selected == null) when (energy) {
-                                PreRunEnergy.LOW -> START_ENERGY_LOW_TAG
-                                PreRunEnergy.MODERATE -> START_ENERGY_MODERATE_TAG
-                                PreRunEnergy.HIGH -> START_ENERGY_HIGH_TAG
-                            } else null,
-                            tileHeight = tileHeight
-                        )
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .graphicsLayer { alpha = if (selected == null) 1f else 0f }
+                    .then(if (selected != null) Modifier.clearAndSetSemantics {} else Modifier),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                StartEnergyLevels.forEachIndexed { index, energy ->
+                    EnergyTile(
+                        energy = energy,
+                        onClick = { onSelect(energy) },
+                        selected = false,
+                        enabled = enabled && selected == null,
+                        modifier = Modifier.weight(1f)
+                            .onGloballyPositioned {
+                                onTileBounds(energy, it.boundsInRoot())
+                            }
+                            .graphicsLayer {
+                                // One shared clock: Low, Moderate, High enter 120ms apart.
+                                // Read the clock here so movement updates the layer, not the
+                                // layout or tile contents on every frame.
+                                val progress = ((entryTime() - index * 120f) / 680f).coerceIn(0f, 1f)
+                                val settled = EnergyEntryEase.transform(progress)
+                                translationX = entryDistancePx * (1f - settled)
+                                rotationZ = 4f * (1f - settled)
+                                alpha = (progress / 0.22f).coerceIn(0f, 1f)
+                            },
+                        tag = if (selected == null) when (energy) {
+                            PreRunEnergy.LOW -> START_ENERGY_LOW_TAG
+                            PreRunEnergy.MODERATE -> START_ENERGY_MODERATE_TAG
+                            PreRunEnergy.HIGH -> START_ENERGY_HIGH_TAG
+                        } else null,
+                        tileHeight = null
+                    )
                 }
             }
         }
@@ -1074,7 +1121,7 @@ private fun EnergyTile(
     tag: String?,
     interactive: Boolean = true,
     labelAlpha: () -> Float = { 1f },
-    tileHeight: Dp = 82.dp
+    tileHeight: Dp? = 82.dp
 ) {
     val label = when (energy) {
         PreRunEnergy.LOW -> "Low"
@@ -1093,7 +1140,8 @@ private fun EnergyTile(
     }
     Column(
         modifier = modifier
-            .height(tileHeight)
+            .then(if (tileHeight != null) Modifier.height(tileHeight)
+                else Modifier.heightIn(min = 82.dp).fillMaxHeight())
             .clip(RoundedCornerShape(17.dp))
             .background(fill)
             .then(if (interactive && enabled) Modifier.pointerInput(Unit) {
@@ -1148,7 +1196,10 @@ private fun EnergyTile(
             fontFamily = StartWelcomeFont,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 3.dp).graphicsLayer { alpha = labelAlpha() }
+            // Use the same full text width for measurement and centered drawing. A
+            // wrap-content box can be narrower than its wrapped paragraph at large text.
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 3.dp)
+                .graphicsLayer { alpha = labelAlpha() }
         )
         Text(
             text = when (energy) {
@@ -1159,7 +1210,7 @@ private fun EnergyTile(
             color = StartInk.copy(alpha = .82f), fontFamily = StartWelcomeFont,
             fontSize = 11.sp, lineHeight = 14.sp,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 3.dp).padding(top = 2.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 3.dp).padding(top = 2.dp)
                 .graphicsLayer { alpha = labelAlpha() }
         )
     }
@@ -1234,6 +1285,7 @@ private fun StartFooter(
     energySelected: Boolean,
     phase: State<Float>,
     entryTime: () -> Float,
+    dialTargetSize: Dp = 140.dp,
     modifier: Modifier = Modifier
 ) {
     val readyGlow by animateFloatAsState(
@@ -1248,7 +1300,7 @@ private fun StartFooter(
         verticalArrangement = Arrangement.Top
     ) {
         Box(
-            modifier = Modifier.size(140.dp).clip(CircleShape)
+            modifier = Modifier.size(dialTargetSize).clip(CircleShape)
                 .clickable(enabled = enabled, role = Role.Button, onClick = onStart)
                 .semantics {
                     contentDescription = "Start run"
@@ -1258,7 +1310,7 @@ private fun StartFooter(
             contentAlignment = Alignment.Center
         ) {
             StartDial(
-                modifier = Modifier.size(132.dp),
+                modifier = Modifier.size(dialTargetSize * (132f / 140f)),
                 glow = { readyGlow * (0.9f + 0.1f * sin(phase.value)) },
                 entryTime = entryTime
             )

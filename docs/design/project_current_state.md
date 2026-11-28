@@ -5,6 +5,92 @@ metadata:
   type: project
 ---
 
+## November 28 friend-run improvements — adjustable first implementation
+
+The accepted sequence produced a bounded Android batch; Manley then clarified the future
+feature-by-feature input boundary below. This is an adjustable first implementation, not final
+approval of all pattern/coaching behavior or UI placement.
+
+**Start fit:** the welcome body reserves measured header/card, greeting, Energy, Start and
+navigation space before sizing the music illustration. Card padding, artwork and gaps adapt to
+the available height. At normal font scale, 320×600 and 360×640 logical viewports fit the primary
+actions without body scrolling. Text scale is preserved; very large text/short landscape uses
+scrolling while navigation stays fixed. All key touch targets remain at least 48 dp. Existing
+artwork, animations, controls and accepted light colors remain. The friend's exact phone/font
+configuration is still unknown, so this is not proof of physical fit on her particular device.
+
+**Earlier spoken updates:** Start → Settings → Run updates now offers every quarter mile,
+half mile or mile. Every mile remains the default; the existing off choice is retained. Fractional
+updates announce distance briefly; whole miles keep pace and active time, using the existing
+audio path. Shared distance progress prevents duplicate or stale prompts after cadence changes,
+pause, GPS loss/recovery or large jumps. No time-based cues, coaching or new voice-provider path.
+
+**Optional company:** Start → Settings → Running with offers Solo, partner, group or unrecorded.
+It is a draft for one run, survives countdown/recreation and is frozen with the official start.
+After finishing/discarding, the next run starts unrecorded. History can correct or clear it.
+Room 23 adds one nullable field without assigning old runs a guessed Solo value. Corrections
+only update that field, never regenerate reflections or trigger speech. Concurrent saves are
+disabled until the current one finishes, with save failures shown on the originating row.
+
+History's existing Your Energy evidence view adds company counts from up to 20 genuine saved
+GPS activities with the current check-in questions. Each category requires three runs with both
+Energy answers before showing finish counts; missing answers/company remain visible. Samples
+and ambiguous duplicate identities are excluded. These are descriptive local counts, not a
+claim that company caused better performance or a port of the full legacy RunStyle engine.
+The older Similar easy runs comparison still depends on the hidden Plan context. Company is
+not added to cloud reflection requests, voice wording or accepted music prompts.
+
+**Saved-run diagnosis:** a read-only snapshot of the owner's November 28 approximately two-mile
+GPS run found all music opt-ins enabled, nine Spotify candidates, nine unavailable song studies,
+`OBSERVED_FALLBACK`, and no song-study version. A separately selected LRCLIB repeated-hook snippet
+was saved alongside ordinary reflection text. The accepted writer/study prompt was unchanged.
+This establishes missing enrichment on this owner's run; it does not diagnose the friend's
+unavailable phone. The last verified server setup skipped optional Musixmatch preparation, and
+Manley confirms the account remains unpaid/inactive. No paid retry, subscription, budget or
+production configuration was changed. Rich source restoration is a separate provider decision;
+old saved reflections will not silently rewrite themselves after restoration.
+
+Validation so far: Debug and Release each passed all 1,004 JVM tests; both app builds, test APK,
+release vital lint, public-APK/native 16 KB checks and signature verification passed. Focused
+emulator checks include Room migrations, short/large-text layouts, cadence controls and company
+persistence/correction: all 48 distinct cases passed after targeted corrections/reruns. Initial
+overflow/5 px scroll issues were corrected without reducing font scale or weakening visibility
+assertions. New test fixtures were separately corrected for valid run transitions, exact labels,
+GPS-preview recovery, the actual accessible Pause button, pause-animation readiness, and fixed
+completion footers. The complete root flow saves Group, retains it in History and starts the next
+run with no company; cancellation/recreation and data-write rejection are also covered.
+
+Installed Debug v3 in place on Moto `ZT422G8FT4` after checking no tracking service/unfinished
+run and taking a fresh private backup. Installed APK hash matches the verified build. All old
+columns in 12 tables are unchanged: 82 completed runs/two shoe pairs, schema23, integrity OK,
+zero foreign-key violations, zero guessed company values. Emulator's five original runs/all old
+columns/three preferences also survived the real app migration. Four of the five Moto preference
+files are unchanged. The fifth, Spotify connection state, cleared its remembered grant when
+Spotify returned `UserNotAuthorizedException` on reopen (prior diagnostic was connection
+terminated). The Spotify app ID and signing certificate still match. Do not restore a stale
+grant to hide this; the next music review needs an explicit Spotify badge reconnection. No
+saved music evidence, run preference, reflection connection or run data was altered.
+
+Necessary new tracked files: one optional-company picker, three focused UI test files, and the
+Room 23 schema. No new provider/assets/dependencies. A same-certificate private friend update
+(version 3 / `1.0.0-pilot.2`) is prepared locally, not sent; the old shared APK remains unchanged.
+Public preview and iPhone branch remain untouched. See the private roadmap for one combined
+later review, delivery paths and preservation receipts.
+
+## November 28 collaboration clarification — discuss one feature at a time
+
+Manley clarified that accepting the recommended order did not mean implementing every feature
+at once. He permits finishing the current screen-fit / earlier-distance / optional-company
+batch because it remains adjustable. For subsequent work, discuss the specific behavior and
+placement with him before implementation; a roadmap order is not blanket product-design
+approval. Continue independently on verification and agreed fixes, but stop expanding scope.
+Run/walk coaching, landmark prompts, Pandora support and broader RunState pattern design remain
+discussion items. Keep public-preview publication separately approval-gated.
+
+Manley also confirmed on November 28 that Musixmatch subscription/API access remains unpaid
+or inactive. Preserve the accepted reflection writer; do not renew, change provider budgets or
+make paid diagnostic calls from this confirmation.
+
 ## November 28 first friend run — feedback and reopened priorities
 
 Manley reports that announcements, a written reflection and snippets worked on today's run.

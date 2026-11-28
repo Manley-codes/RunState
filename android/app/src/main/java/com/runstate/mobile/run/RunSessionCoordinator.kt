@@ -7,6 +7,7 @@ import com.runstate.mobile.data.local.MetricSource
 import com.runstate.mobile.data.local.RunDao
 import com.runstate.mobile.data.local.ShoeDao
 import com.runstate.mobile.data.local.RunEntity
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.data.local.RunLocationPointEntity
 import com.runstate.mobile.location.GpsCoverageEvaluator
 import com.runstate.mobile.location.GpsMapEvidence
@@ -948,6 +949,15 @@ internal class RunSessionCoordinator(
         }
     }.await()
 
+    /** Company is a local saved check-in; changing it cannot regenerate a reflection. */
+    suspend fun updateRunCompany(runId: String, company: RunCompany?): Boolean = applicationScope.async {
+        coordinatorLock.withLock {
+            runDao.setRunCompany(runId, company).also { updated ->
+                if (updated && metricRun?.runId == runId) metricRun = runDao.findById(runId)
+            }
+        }
+    }.await()
+
     /**
      * Abandons a countdown, returning the coordinator to a fresh NO_SESSION cycle.
      *
@@ -1092,7 +1102,8 @@ internal class RunSessionCoordinator(
         runIntention: RunIntention? = null,
         routeLabel: String? = null,
         preRunEnergyRecordedAtEpochMillis: Long? = null,
-        goal: RunGoal? = null
+        goal: RunGoal? = null,
+        company: RunCompany? = null
     ): Deferred<ActiveRunSession> = coordinatorLock.withLock {
         // Enforce the build's admission policy below every UI and retry route. A cached
         // prepared row must satisfy it too; retry arguments never replace that row.
@@ -1156,7 +1167,8 @@ internal class RunSessionCoordinator(
             runIntention = runIntention,
             routeLabel = routeLabel,
             preRunEnergyRecordedAtEpochMillis = preRunEnergyRecordedAtEpochMillis,
-            goal = goal
+            goal = goal,
+            company = company
         )
             .also { preparedRun = it }
 

@@ -1,6 +1,7 @@
 package com.runstate.mobile.run
 
 import com.runstate.mobile.data.local.RunEntity
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.data.local.ShoePairEntity
 import com.runstate.mobile.data.local.FakeRunDao
 import com.runstate.mobile.data.local.PreRunEnergy
@@ -25,6 +26,16 @@ import org.junit.Test
  * value merely looks like a UUID or is roughly the current time.
  */
 class PreparedRunFactoryTest {
+
+    @Test
+    fun `company is optional and retained only when explicitly supplied`() {
+        val factory = PreparedRunFactory(Clock.fixed(Instant.ofEpochMilli(OFFICIAL_START), ZoneOffset.UTC),
+            { ZoneOffset.UTC }, { UUID.fromString(RUN_ID) })
+        assertEquals(null, factory.create().runCompany)
+        RunCompany.entries.forEach { company ->
+            assertEquals(company, factory.create(company = company).runCompany)
+        }
+    }
 
     @Test
     fun `official start freezes the selected goal without inventing one`() {

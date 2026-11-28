@@ -11,6 +11,7 @@ import com.runstate.mobile.data.local.MusicPlaybackState
 import com.runstate.mobile.data.local.RunMusicObservation
 import com.runstate.mobile.data.local.RunLocationObservation
 import com.runstate.mobile.data.local.RunStateDatabase
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.data.local.RunSplitStatus
 import com.runstate.mobile.data.local.ShoePairEntity
 import com.runstate.mobile.data.local.RunTrackingMode
@@ -141,12 +142,13 @@ class RunSessionCoordinatorRoomTest {
             BEGIN SELECT RAISE(ABORT, 'test storage failure'); END
         """.trimIndent())
         val selectedGoal = RunGoal.Distance(5000.0)
-        assertTrue(runCatching { first.requestStart(goal = selectedGoal).await() }.isFailure)
+        assertTrue(runCatching { first.requestStart(goal = selectedGoal, company = RunCompany.PARTNER).await() }.isFailure)
         database.shoeDao().addAndSelect(nextPair)
         database.shoeDao().archivePair(pair.shoePairId)
         database.openHelper.writableDatabase.execSQL("DROP TRIGGER block_test_shoe_run_start")
         clock.nowMillis += 1_000L
-        first.requestStart(goal = RunGoal.Time(1_800_000L)).await()
+        first.requestStart(goal = RunGoal.Time(1_800_000L), company = RunCompany.GROUP).await()
+        assertEquals(RunCompany.PARTNER, database.runDao().findById(RUN_ID)?.runCompany)
         assertEquals(pair.shoePairId, database.runDao().findById(RUN_ID)?.shoePairId)
         assertEquals(selectedGoal, database.runDao().findById(RUN_ID)?.runGoal)
         assertEquals(OFFICIAL_START, database.runDao().findById(RUN_ID)?.officialStartEpochMillis)
@@ -162,6 +164,7 @@ class RunSessionCoordinatorRoomTest {
         recovered.requestAction(RunActionKind.COMPLETE).await()
         recovered.finalizeActivity(RUN_ID)
         recovered.finalizeActivity(RUN_ID)
+        assertEquals(RunCompany.PARTNER, database.runDao().findById(RUN_ID)?.runCompany)
         assertEquals(pair.shoePairId, database.runDao().findById(RUN_ID)?.shoePairId)
         assertEquals(selectedGoal, database.runDao().findById(RUN_ID)?.runGoal)
         assertEquals(nextPair.shoePairId, database.shoeDao().selectedActivePairId())
@@ -197,6 +200,40 @@ class RunSessionCoordinatorRoomTest {
         assertEquals(selectedGoal, completed.runGoal)
         assertEquals(StoredRunState.COMPLETED, completed.state)
         assertEquals(FINISH, completed.finishEpochMillis)
+    }
+
+    @Test
+    fun companyCorrectionAndClearingChangeOnlySavedContextAndPreserveReflection() = runBlocking {
+        val clock = SettableClock(OFFICIAL_START)
+        val owner = coordinator(clock)
+        owner.initialize()
+        owner.beginCountdown()
+        owner.requestStart(company = RunCompany.SOLO).await()
+        assertFalse(owner.updateRunCompany(RUN_ID, RunCompany.GROUP))
+        clock.nowMillis = FIRST_PAUSE
+        owner.requestAction(RunActionKind.PAUSE).await()
+        assertFalse(owner.updateRunCompany(RUN_ID, RunCompany.GROUP))
+        clock.nowMillis = FINISH
+        owner.requestAction(RunActionKind.COMPLETE).await()
+        owner.finalizeActivity(RUN_ID)
+        database.openHelper.writableDatabase.execSQL("""
+            INSERT INTO run_reflections (run_id,request_id,evidence_json,selection_deadline_epoch_millis,
+                status,selected_branch,post_run_energy,text,finalized_at_epoch_millis,is_test_data,selection_window_started)
+            VALUES (?,?,'{"original":"evidence"}',?,'READY','FEELING_GOOD','FEELING_GOOD',
+                'Preserve this exact reflection.',?,0,1)
+        """.trimIndent(), arrayOf<Any>(RUN_ID, UUID.randomUUID().toString(), FINISH, FINISH))
+        val before = requireNotNull(database.runDao().findById(RUN_ID))
+        val reflection = database.reflectionDao().findByRunId(RUN_ID)
+        assertTrue(owner.updateRunCompany(RUN_ID, RunCompany.GROUP))
+        assertEquals(before.copy(runCompany = RunCompany.GROUP), database.runDao().findById(RUN_ID))
+        assertTrue(owner.updateRunCompany(RUN_ID, null))
+        assertEquals(before.copy(runCompany = null), database.runDao().findById(RUN_ID))
+        assertEquals(reflection, database.reflectionDao().findByRunId(RUN_ID))
+        assertFalse(owner.updateRunCompany(UUID.randomUUID().toString(), RunCompany.PARTNER))
+        database.close()
+        database = Room.databaseBuilder(context, RunStateDatabase::class.java, DATABASE_NAME).build()
+        assertEquals(before.copy(runCompany = null), database.runDao().findById(RUN_ID))
+        assertEquals(reflection, database.reflectionDao().findByRunId(RUN_ID))
     }
 
     @Test

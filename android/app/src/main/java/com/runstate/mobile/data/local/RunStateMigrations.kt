@@ -434,3 +434,10 @@ val MIGRATION_21_22 = object : Migration(21, 22) {
         connection.execSQL("ALTER TABLE `runs` ADD COLUMN `goal_active_millis` INTEGER")
     }
 }
+
+/** Unknown company stays unknown on every earlier run, including active recoverable runs. */
+val MIGRATION_22_23 = object : Migration(22, 23) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `runs` ADD COLUMN `run_company` TEXT")
+    }
+}

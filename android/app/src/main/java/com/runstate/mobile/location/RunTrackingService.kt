@@ -34,6 +34,7 @@ import com.runstate.mobile.run.RunAdmission
 import com.runstate.mobile.run.RunJourneySnapshot
 import com.runstate.mobile.run.RunMilestoneAnnouncements
 import com.runstate.mobile.run.RunGoal
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.run.runGoalFromValues
 import com.runstate.mobile.reflection.COUNTDOWN_INTRO_TEXT
 import com.runstate.mobile.reflection.COUNTDOWN_FINISH_TEXT
@@ -273,6 +274,10 @@ internal class RunTrackingService : Service() {
                             ?: error("Unknown run intention.")
                     }
                     val routeLabel = intent?.getStringExtra(EXTRA_ROUTE_LABEL)
+                    val company = intent?.getStringExtra(EXTRA_RUN_COMPANY)?.let { name ->
+                        RunCompany.entries.firstOrNull { it.name == name }
+                            ?: error("Unknown running company.")
+                    }
                     val preRunEnergyRecordedAt = intent?.takeIf {
                         it.hasExtra(EXTRA_PRE_RUN_ENERGY_RECORDED_AT)
                     }?.getLongExtra(EXTRA_PRE_RUN_ENERGY_RECORDED_AT, 0L)
@@ -305,7 +310,7 @@ internal class RunTrackingService : Service() {
                             musicReflectionSharingAllowed, songSnippetLookupAllowed,
                             runIntention = runIntention, routeLabel = routeLabel,
                             preRunEnergyRecordedAtEpochMillis = preRunEnergyRecordedAt,
-                            goal = goal
+                            goal = goal, company = company
                         ).await().runId
                     }
                     if (token == null) commitStart() else {
@@ -547,7 +552,8 @@ internal class RunTrackingService : Service() {
                             milestones.clearPending()
                         }
                         lastCheckpoint = row.lastCheckpointEpochMillis
-                        val enabled = app.runPreferences.value?.distanceAnnouncements == true
+                        val announcementPreferences = app.runPreferences.value
+                        val enabled = announcementPreferences?.distanceAnnouncements == true
                         if (!enabled || row.state != StoredRunState.RUNNING) stopAnnouncement()
                         if (enabled && announcementSpeaker == null) {
                             announcementSpeaker = AndroidReflectionSpeaker(this@RunTrackingService)
@@ -556,7 +562,9 @@ internal class RunTrackingService : Service() {
                         val metrics = app.runSessionCoordinator.runMetrics()
                         val text = milestones.update(metrics,
                             running = row.state == StoredRunState.RUNNING, enabled = enabled,
-                            nowElapsedMillis = SystemClock.elapsedRealtime())
+                            nowElapsedMillis = SystemClock.elapsedRealtime(),
+                            cadence = announcementPreferences?.distanceAnnouncementCadence
+                                ?: com.runstate.mobile.settings.DistanceAnnouncementCadence.EVERY_MILE)
                         if (text != null) {
                             // Room/metrics suspend. Recheck the current owner and preferences so a
                             // pause, completion, replacement run or disabled setting wins before speech.
@@ -571,7 +579,9 @@ internal class RunTrackingService : Service() {
                                 currentOwner != null && currentOwner.session.runId == id &&
                                 currentOwner.session.state == com.runstate.mobile.run.RunSessionState.RUNNING &&
                                 snapshot.reservedAction == null && storedState == StoredRunState.RUNNING &&
-                                app.runPreferences.value?.distanceAnnouncements == true && speaker != null) {
+                                app.runPreferences.value?.distanceAnnouncements == true &&
+                                app.runPreferences.value?.distanceAnnouncementCadence ==
+                                    announcementPreferences?.distanceAnnouncementCadence && speaker != null) {
                                 // Speech owns its brief focus-admission wait; the monitor never
                                 // submits the same crossing again after delivery or interruption.
                                 stopAnnouncement()
@@ -1056,6 +1066,7 @@ internal class RunTrackingService : Service() {
         private const val EXTRA_ROUTE_LABEL = "route_label"
         private const val EXTRA_PRE_RUN_ENERGY_RECORDED_AT = "pre_run_energy_recorded_at"
         private const val EXTRA_GOAL_DISTANCE_METERS = "goal_distance_meters"
+        private const val EXTRA_RUN_COMPANY = "run_company"
         private const val EXTRA_GOAL_ACTIVE_MILLIS = "goal_active_millis"
         private const val EXTRA_MUSIC_OBSERVATION_REQUESTED = "music_observation_requested"
         private const val EXTRA_MUSIC_REFLECTION_SHARING_ALLOWED = "music_reflection_sharing_allowed"
@@ -1077,11 +1088,12 @@ internal class RunTrackingService : Service() {
             runIntention: RunIntention? = null,
             routeLabel: String? = null,
             preRunEnergyRecordedAtEpochMillis: Long? = null,
-            goal: RunGoal? = null
+            goal: RunGoal? = null,
+            company: RunCompany? = null
         ) {
             dispatchNew(context, null, preRunEnergy, musicObservationRequested,
                 musicReflectionSharingAllowed, songSnippetLookupAllowed, runIntention,
-                routeLabel, preRunEnergyRecordedAtEpochMillis, goal)
+                routeLabel, preRunEnergyRecordedAtEpochMillis, goal, company)
         }
 
         /** The explicit visible Start tap must dispatch before the Activity goes into background. */
@@ -1095,11 +1107,12 @@ internal class RunTrackingService : Service() {
             runIntention: RunIntention?,
             routeLabel: String?,
             preRunEnergyRecordedAtEpochMillis: Long?,
-            goal: RunGoal? = null
+            goal: RunGoal? = null,
+            company: RunCompany? = null
         ) {
             dispatchNew(context, token, preRunEnergy, musicObservationRequested,
                 musicReflectionSharingAllowed, songSnippetLookupAllowed, runIntention,
-                routeLabel, preRunEnergyRecordedAtEpochMillis, goal)
+                routeLabel, preRunEnergyRecordedAtEpochMillis, goal, company)
         }
 
         private fun dispatchNew(
@@ -1107,7 +1120,7 @@ internal class RunTrackingService : Service() {
             musicObservationRequested: Boolean, musicReflectionSharingAllowed: Boolean,
             songSnippetLookupAllowed: Boolean, runIntention: RunIntention?, routeLabel: String?,
             preRunEnergyRecordedAtEpochMillis: Long?,
-            goal: RunGoal?
+            goal: RunGoal?, company: RunCompany?
         ) {
             require(!musicReflectionSharingAllowed || musicObservationRequested) {
                 "Music reflection sharing requires this run's music observation opt-in."
@@ -1116,6 +1129,7 @@ internal class RunTrackingService : Service() {
                 .setAction(if (token == null) ACTION_START_NEW else ACTION_COUNTDOWN)
                 .putExtra(EXTRA_PRE_RUN_ENERGY, preRunEnergy?.name)
                 .putExtra(EXTRA_RUN_INTENTION, runIntention?.name)
+                .putExtra(EXTRA_RUN_COMPANY, company?.name)
                 .putExtra(EXTRA_ROUTE_LABEL, routeLabel)
                 .putExtra(EXTRA_MUSIC_OBSERVATION_REQUESTED, musicObservationRequested)
                 .putExtra(EXTRA_MUSIC_REFLECTION_SHARING_ALLOWED, musicReflectionSharingAllowed)

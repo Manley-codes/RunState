@@ -78,6 +78,9 @@ enum class RunIntention {
     HARD_EFFORT
 }
 
+/** Optional company reported by the runner, never inferred from location or pace. */
+enum class RunCompany { SOLO, PARTNER, GROUP }
+
 /** Versioned whole-session Effort wording. Numbers from different versions are not equivalent. */
 enum class EffortRatingScale(val version: Int, val ratings: IntRange, val title: String) {
     ORIGINAL(1, 1..10, "Earlier 1–10 scale"),
@@ -354,7 +357,11 @@ data class RunEntity(
 
     /** Active running time only; mutually exclusive with the distance goal. */
     @ColumnInfo(name = "goal_active_millis")
-    val goalActiveMillis: Long? = null
+    val goalActiveMillis: Long? = null,
+
+    /** Optional runner-reported company. Unknown is never interpreted as running solo. */
+    @ColumnInfo(name = "run_company")
+    val runCompany: RunCompany? = null
 ) {
     companion object {
         const val POST_RUN_NOTE_MAX_LENGTH = 280

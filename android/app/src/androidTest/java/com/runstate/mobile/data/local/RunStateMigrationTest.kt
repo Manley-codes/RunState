@@ -60,6 +60,70 @@ class RunStateMigrationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun versionTwentyTwoAddsUnknownCompanyAndPreservesAllExistingColumns() {
+        val name = "runstate-v22-company-test.db"
+        val old = helper.createDatabase(name, 22)
+        val finish = OFFICIAL_START + 1_920_000L
+        old.insertVersionTwoRun(state = "COMPLETED", lastCheckpointEpochMillis = finish, finishEpochMillis = finish)
+        val activeId = "03689ffc-65d9-4907-ae77-7a17b3ad77a6"
+        old.insertVersionTwoRun(runId = activeId, state = "PAUSED",
+            lastCheckpointEpochMillis = OFFICIAL_START, finishEpochMillis = null)
+        old.execSQL("UPDATE runs SET run_intention='KEEP_EASY',route_label='Park loop',pre_run_energy='LOW'," +
+            "goal_distance_meters=5000")
+        old.execSQL("UPDATE runs SET post_run_note='Preserve this note' WHERE state='COMPLETED'")
+        old.execSQL("""
+            INSERT INTO run_reflections (run_id,request_id,evidence_json,selection_deadline_epoch_millis,
+                status,selected_branch,post_run_energy,text,finalized_at_epoch_millis,is_test_data,selection_window_started)
+            VALUES (?,?,'{"original":"evidence"}',?,'READY','FEELING_GOOD','FEELING_GOOD',
+                'Preserve this exact reflection.',?,0,1)
+        """.trimIndent(), arrayOf<Any>(RUN_ID, "8c405ab0-4a80-4be9-9bfb-19f2517ec2ba", finish, finish))
+        val tables = listOf("runs", "run_transitions", "run_location_points", "run_music_observations",
+            "run_reflections", "run_weather", "run_split_snapshots", "run_splits", "run_song_preparations",
+            "shoe_pairs", "shoe_selection")
+        val columns = tables.associateWith { table ->
+            old.query("SELECT * FROM `$table` LIMIT 0").use { it.columnNames.toList() }
+        }
+        fun rows(db: SupportSQLiteDatabase, table: String): List<List<String?>> =
+            db.query("SELECT ${columns.getValue(table).joinToString(",") { "`$it`" }} FROM `$table` ORDER BY 1,2")
+                .use { cursor -> buildList {
+                    while (cursor.moveToNext()) add(columns.getValue(table).indices.map { index ->
+                        if (cursor.isNull(index)) null else cursor.getString(index)
+                    })
+                } }
+        val before = tables.associateWith { rows(old, it) }
+        old.close()
+        helper.runMigrationsAndValidate(name, 23, true, MIGRATION_22_23).use { migrated ->
+            tables.forEach { assertEquals(it, before.getValue(it), rows(migrated, it)) }
+            migrated.query("SELECT run_company FROM runs").use {
+                assertEquals(2, it.count)
+                while (it.moveToNext()) assertTrue(it.isNull(0))
+            }
+            migrated.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
+        }
+        val reopened = openDatabaseThroughFactory(name)
+        runBlocking {
+            assertNull(reopened.runDao().findById(RUN_ID)?.runCompany)
+            assertNull(reopened.runDao().findById(activeId)?.runCompany)
+        }
+        reopened.close()
+    }
+
+    @Test
+    fun productionFactoryMigratesVersionTwentyTwoCompanyWithoutInventingSolo() {
+        val name = "runstate-v22-company-factory-test.db"
+        helper.createDatabase(name, 22).use {
+            it.insertVersionTwoRun(state = "RUNNING", lastCheckpointEpochMillis = OFFICIAL_START, finishEpochMillis = null)
+        }
+        val reopened = openDatabaseThroughFactory(name)
+        runBlocking {
+            val row = requireNotNull(reopened.runDao().findById(RUN_ID))
+            assertEquals(StoredRunState.RUNNING, row.state)
+            assertNull(row.runCompany)
+        }
+        reopened.close()
+    }
+
+    @Test
     fun versionTwentyOneAddsUnknownRunGoalsWithoutChangingSavedContext() {
         val name = "runstate-v21-run-goal-test.db"
         val old = helper.createDatabase(name, 21)

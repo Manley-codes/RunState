@@ -107,6 +107,15 @@ abstract class RunDao {
         return updateCompletedRunNote(runId, StoredRunState.COMPLETED, normalized) == 1
     }
 
+    /** Local context correction only; never rewrites the completed reflection or an active run. */
+    suspend fun setRunCompany(runId: String, company: RunCompany?): Boolean =
+        updateCompletedRunCompany(runId, StoredRunState.COMPLETED, company) == 1
+
+    @Query("UPDATE runs SET run_company = :company WHERE run_id = :runId AND state = :completedState")
+    protected abstract suspend fun updateCompletedRunCompany(
+        runId: String, completedState: StoredRunState, company: RunCompany?
+    ): Int
+
     @Query("UPDATE runs SET post_run_note = :note WHERE run_id = :runId AND state = :completedState")
     protected abstract suspend fun updateCompletedRunNote(
         runId: String, completedState: StoredRunState, note: String?

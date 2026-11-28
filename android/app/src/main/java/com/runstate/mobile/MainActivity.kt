@@ -64,6 +64,7 @@ import com.runstate.mobile.data.local.PreRunEnergy
 import com.runstate.mobile.data.local.PostRunEffort
 import com.runstate.mobile.data.local.RunEntity
 import com.runstate.mobile.data.local.RunIntention
+import com.runstate.mobile.data.local.RunCompany
 import com.runstate.mobile.run.RunGoal
 import com.runstate.mobile.data.local.effortScaleForEditing
 import com.runstate.mobile.data.local.RunTrackingMode
@@ -388,7 +389,7 @@ internal fun RunJourneyRoot(
     gpsPreviewSourceOverride: ForegroundGpsPreviewSource? = null,
     gpsLocationReady: (Context) -> Boolean = ::preciseGpsLocationReady,
     startGpsRun: (Context, PreRunEnergy?, Boolean, Boolean, Boolean,
-        RunIntention?, String?, Long?, RunGoal?) -> Unit = RunTrackingService::startNew,
+        RunIntention?, String?, Long?, RunGoal?, RunCompany?) -> Unit = RunTrackingService::startNew,
     countdownSpeakerFactory: ((Context) -> ReflectionSpeaker)? = null,
     preparedCountdownVoice: PreparedCountdownVoice<ReflectionSpeaker>? = null,
     spotifyConnectionLabel: String? = null,
@@ -404,7 +405,7 @@ internal fun RunJourneyRoot(
     openingRequestId: Int = 0,
     runCountdown: RunCountdownOwner? = null,
     dispatchGpsCountdown: (Context, Long, PreRunEnergy?, Boolean, Boolean, Boolean,
-        RunIntention?, String?, Long?, RunGoal?) -> Unit = RunTrackingService::startCountdown,
+        RunIntention?, String?, Long?, RunGoal?, RunCompany?) -> Unit = RunTrackingService::startCountdown,
     onRunSurfaceChanged: (Boolean?) -> Unit = {},
     onStartNavigationVisible: (Boolean) -> Unit = {},
     musicReflectionDemoAudioFactory: (Context) -> MusicReflectionDemoAudio = { AndroidMusicReflectionDemoAudio(it) },
@@ -501,6 +502,8 @@ internal fun RunJourneyRoot(
     var effortError by remember { mutableStateOf<Pair<String, String>?>(null) }
     var energySavingRunId by remember { mutableStateOf<String?>(null) }
     var energyError by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var companySavingRunId by remember { mutableStateOf<String?>(null) }
+    var companyError by remember { mutableStateOf<Pair<String, String>?>(null) }
     // This is still a draft choice until the official start writes it on the run row.
     var preRunEnergy by rememberSaveable { mutableStateOf<PreRunEnergy?>(null) }
     var preRunEnergyRecordedAt by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -508,6 +511,7 @@ internal fun RunJourneyRoot(
         mutableStateOf<RunIntention?>(null)
     }
     var routeLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var runCompany by rememberSaveable { mutableStateOf<RunCompany?>(null) }
     var goalDistanceMeters by rememberSaveable { mutableStateOf<Double?>(null) }
     var goalActiveMillis by rememberSaveable { mutableStateOf<Long?>(null) }
     val runGoal: RunGoal? = when {
@@ -1043,6 +1047,22 @@ internal fun RunJourneyRoot(
         }
     }
 
+    fun saveRunCompany(runId: String, company: RunCompany?) {
+        if (companySavingRunId != null) return
+        companySavingRunId = runId
+        companyError = null
+        scope.launch {
+            try {
+                if (!coordinator.updateRunCompany(runId, company)) {
+                    companyError = runId to "Running company couldn't save. Try again."
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                companyError = runId to "Running company couldn't save. Try again."
+            } finally { companySavingRunId = null }
+        }
+    }
+
     fun saveLocalNote(runId: String, note: String?) {
         if (noteSavingRunId != null) return
         noteSavingRunId = runId
@@ -1116,6 +1136,7 @@ internal fun RunJourneyRoot(
                 runIntention = null
                 routeLabel = null
                 changeRunGoal(null)
+                runCompany = null
                 gpsMessage = null
                 gpsDraftSelected = true
             }
@@ -1315,7 +1336,7 @@ internal fun RunJourneyRoot(
                             previewController.stopBeforeRun()
                             dispatchGpsCountdown(context, token, preRunEnergy, observe, share,
                                 share && runPreferences?.findSongSnippets == true,
-                                null, null, preRunEnergyRecordedAt, runGoal)
+                                null, null, preRunEnergyRecordedAt, runGoal, runCompany)
                             gpsStartDispatched = true
                             gpsStartRequested = false
                         } catch (_: RuntimeException) {
@@ -1385,7 +1406,7 @@ internal fun RunJourneyRoot(
                         gpsStartRequested = false
                         startGpsRun(context, preRunEnergy, observeMusicForRun,
                             shareMusicForRun, shareMusicForRun && runPreferences?.findSongSnippets == true,
-                            null, null, preRunEnergyRecordedAt, runGoal)
+                            null, null, preRunEnergyRecordedAt, runGoal, runCompany)
                     } catch (_: RuntimeException) {
                         gpsStartDispatched = false
                         gpsPreviewRestart++ // Retry even if dispatch failed within one frame.
@@ -1407,7 +1428,7 @@ internal fun RunJourneyRoot(
                             runIntention = null,
                             routeLabel = null,
                             preRunEnergyRecordedAtEpochMillis = preRunEnergyRecordedAt,
-                            goal = runGoal
+                            goal = runGoal, company = runCompany
                         )
                     }
                 }
@@ -1675,6 +1696,9 @@ internal fun RunJourneyRoot(
             onSelectEnergy = ::saveHistoryEnergy,
             energySavingRunId = energySavingRunId,
             energyError = energyError,
+            onSelectCompany = ::saveRunCompany,
+            companySavingRunId = companySavingRunId,
+            companyError = companyError,
             routeLoader = { runId ->
                 val points = database.locationDao().pointsFor(runId)
                 withContext(Dispatchers.Default) { gpsRoutePreviewFor(runId, points) }
@@ -1705,6 +1729,7 @@ internal fun RunJourneyRoot(
                             runIntention = null
                             routeLabel = null
                             changeRunGoal(null)
+                            runCompany = null
                             gpsMessage = null
                             gpsDraftSelected = true
                         }
@@ -1742,6 +1767,7 @@ internal fun RunJourneyRoot(
                 runIntention = null
                 routeLabel = null
                 changeRunGoal(null)
+                runCompany = null
                 gpsMessage = null
                 gpsDraftSelected = true
                 refresh()
@@ -1867,13 +1893,13 @@ internal fun RunJourneyRoot(
                 if (preciseLocationReady()) {
                     try {
                         previewController.stopBeforeRun()
-                        RunTrackingService.startNew(
+                        startGpsRun(
                             context,
                             preRunEnergy,
                             observeMusicForRun,
                             shareMusicForRun,
                             shareMusicForRun && runPreferences?.findSongSnippets == true,
-                            null, null, preRunEnergyRecordedAt, runGoal
+                            null, null, preRunEnergyRecordedAt, runGoal, runCompany
                         )
                     } catch (_: RuntimeException) {
                         gpsMessage = "Android could not restart GPS. Cancel and try again."
@@ -1892,7 +1918,7 @@ internal fun RunJourneyRoot(
                             runIntention = null,
                             routeLabel = null,
                             preRunEnergyRecordedAtEpochMillis = preRunEnergyRecordedAt,
-                            goal = runGoal
+                            goal = runGoal, company = runCompany
                         )
                     }
                 }
@@ -1921,6 +1947,7 @@ internal fun RunJourneyRoot(
                 runIntention = null
                 routeLabel = null
                 changeRunGoal(null)
+                runCompany = null
                 gpsMessage = null
                 gpsDraftSelected = true
                 refresh()
@@ -2180,6 +2207,8 @@ internal fun RunJourneyRoot(
         RunSettingsDialog(
             ownerToolsEnabled = ownerToolsAvailable,
             requestGreetingName = runPreferences?.musicSetupComplete == false,
+            selectedCompany = runCompany,
+            onSelectCompany = { runCompany = it },
             onOpenMap = {
                 runSettingsVisible = false
                 mapRunId = activeRunId ?: "foreground-gps-preview"
@@ -2244,8 +2273,13 @@ internal fun RunJourneyRoot(
             weatherEnabled = runPreferences?.captureWeather == true,
             songSnippetsEnabled = runPreferences?.findSongSnippets == true,
             distanceAnnouncements = runPreferences?.distanceAnnouncements != false,
+            distanceAnnouncementCadence = runPreferences?.distanceAnnouncementCadence
+                ?: com.runstate.mobile.settings.DistanceAnnouncementCadence.EVERY_MILE,
             onSetDistanceAnnouncements = { enabled ->
                 runPreferences?.let { saved -> savePreferences(saved.copy(distanceAnnouncements = enabled)) }
+            },
+            onSetDistanceAnnouncementCadence = { cadence ->
+                runPreferences?.let { saved -> savePreferences(saved.copy(distanceAnnouncementCadence = cadence)) }
             },
             onSetSongSnippets = { enabled ->
                 runPreferences?.let { saved -> savePreferences(saved.copy(
@@ -2347,6 +2381,7 @@ internal fun RunJourneyRoot(
                         runIntention = null
                         routeLabel = null
                         changeRunGoal(null)
+                        runCompany = null
                         gpsMessage = null
                         gpsDraftSelected = true
                     }) { coordinator.requestDiscard(decisionRunId) }

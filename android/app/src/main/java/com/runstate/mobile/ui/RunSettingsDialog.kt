@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runstate.mobile.settings.RunAppearance
+import com.runstate.mobile.settings.DistanceAnnouncementCadence
 import com.runstate.mobile.reflection.HostedReflectionAccess
 import com.runstate.mobile.reflection.ReflectionTier
 import kotlinx.coroutines.launch
@@ -67,6 +68,7 @@ internal const val SETTINGS_SONG_SNIPPETS_TAG = "runSettingsSongSnippets"
 internal const val SETTINGS_SPOTIFY_CONNECT_TAG = "runSettingsSpotifyConnect"
 internal const val SETTINGS_SPOTIFY_DISCONNECT_TAG = "runSettingsSpotifyDisconnect"
 internal const val SETTINGS_DISTANCE_ANNOUNCEMENTS_TAG = "runSettingsDistanceAnnouncements"
+internal const val SETTINGS_ANNOUNCEMENT_CADENCE_TAG = "runSettingsAnnouncementCadence"
 internal const val SETTINGS_APPEARANCE_TAG = "runSettingsAppearance"
 internal const val SETTINGS_START_BACKGROUND_TAG = "runSettingsStartBackground"
 internal const val SETTINGS_RECORDING_SOURCES_TAG = "runSettingsRecordingSources"
@@ -85,6 +87,8 @@ internal const val WELCOME_NAME_CONTINUE_TAG = "welcomeNameContinue"
 internal const val WELCOME_NAME_SKIP_TAG = "welcomeNameSkip"
 internal fun appearanceOptionTag(appearance: RunAppearance): String =
     "runSettingsAppearance${appearance.name}"
+internal fun announcementCadenceOptionTag(cadence: DistanceAnnouncementCadence): String =
+    "runSettingsAnnouncementCadence${cadence.name}"
 internal fun musicPlayerOptionTag(layout: RunMusicPlayerLayout): String =
     "runSettingsMusicPlayer${layout.name}"
 internal fun startBackgroundOptionTag(background: StartBackground): String =
@@ -142,12 +146,17 @@ internal fun RunSettingsDialog(
     runnerName: String? = null,
     onSetRunnerName: (String) -> Unit = {},
     onOpenMap: (() -> Unit)? = null,
-    requestGreetingName: Boolean = false
+    requestGreetingName: Boolean = false,
+    distanceAnnouncementCadence: DistanceAnnouncementCadence = DistanceAnnouncementCadence.EVERY_MILE,
+    onSetDistanceAnnouncementCadence: (DistanceAnnouncementCadence) -> Unit = {},
+    selectedCompany: com.runstate.mobile.data.local.RunCompany? = null,
+    onSelectCompany: (com.runstate.mobile.data.local.RunCompany?) -> Unit = {}
 ) {
     val controlsEnabled = actionsEnabled && !settingsLoading
     val preferenceControlsEnabled = controlsEnabled && preferencesAvailable
     var privacyVisible by rememberSaveable { mutableStateOf(false) }
     var nameEditorVisible by rememberSaveable { mutableStateOf(false) }
+    var companyEditorVisible by rememberSaveable { mutableStateOf(false) }
     var nameDraft by rememberSaveable { mutableStateOf("") }
     // Keep the settings position while the read-only summary replaces this dialog.
     val settingsScrollState = rememberScrollState()
@@ -235,6 +244,15 @@ internal fun RunSettingsDialog(
         )
         return
     }
+    if (companyEditorVisible) {
+        RunCompanySelectionDialog(
+            selectedCompany = selectedCompany,
+            onDismiss = { companyEditorVisible = false },
+            onSelect = { company -> onSelectCompany(company); companyEditorVisible = false },
+            enabled = controlsEnabled
+        )
+        return
+    }
     if (privacyVisible) {
         RunPrivacyDialog(onBack = { privacyVisible = false })
         return
@@ -286,6 +304,24 @@ internal fun RunSettingsDialog(
                         Text(runnerName?.takeIf { it.isNotBlank() } ?: "Set name", color = SettingsInk,
                             modifier = Modifier.weight(1f), maxLines = 1,
                             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                    }
+                }
+                SettingsDivider()
+                TextButton(
+                    onClick = { companyEditorVisible = true }, enabled = controlsEnabled,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .testTag("runSettingsCompany")
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Running with", color = SettingsInk, fontWeight = FontWeight.SemiBold)
+                        Text(when (selectedCompany) {
+                            com.runstate.mobile.data.local.RunCompany.SOLO -> "Solo"
+                            com.runstate.mobile.data.local.RunCompany.PARTNER -> "Partner"
+                            com.runstate.mobile.data.local.RunCompany.GROUP -> "Group"
+                            null -> "Not set"
+                        }, color = SettingsInk, modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.End)
                     }
                 }
                 SettingsDivider()
@@ -355,14 +391,42 @@ internal fun RunSettingsDialog(
                 SettingsDivider()
                 SettingsSectionTitle("RUN UPDATES")
                 SettingsPreference(
-                    title = "Every mile",
-                    description = "Brief distance, average pace and active-time updates during GPS runs. " +
+                    title = "Spoken run updates",
+                    description = "Distance updates during GPS runs, with average pace and active time at each whole mile. " +
                         "Music returns after each update. Turn off for a quiet run.",
                     checked = distanceAnnouncements,
                     enabled = preferenceControlsEnabled,
                     onCheckedChange = onSetDistanceAnnouncements,
                     tag = SETTINGS_DISTANCE_ANNOUNCEMENTS_TAG
                 )
+                Column(
+                    Modifier.fillMaxWidth().selectableGroup().testTag(SETTINGS_ANNOUNCEMENT_CADENCE_TAG),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DistanceAnnouncementCadence.entries.forEach { choice ->
+                        val selected = distanceAnnouncementCadence == choice
+                        val enabled = preferenceControlsEnabled && distanceAnnouncements
+                        val label = when (choice) {
+                            DistanceAnnouncementCadence.QUARTER_MILE -> "Every quarter mile"
+                            DistanceAnnouncementCadence.HALF_MILE -> "Every half mile"
+                            DistanceAnnouncementCadence.EVERY_MILE -> "Every mile"
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .selectable(selected = selected, enabled = enabled, role = Role.RadioButton,
+                                    onClick = { onSetDistanceAnnouncementCadence(choice) })
+                                .testTag(announcementCadenceOptionTag(choice)),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) SettingsInk else Color.Transparent,
+                            border = BorderStroke(1.dp, SettingsInk.copy(alpha = 0.2f))
+                        ) {
+                            Text(label, modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                color = (if (selected) SettingsCream else SettingsInk)
+                                    .copy(alpha = if (enabled) 1f else 0.5f))
+                        }
+                    }
+                }
                 SettingsDivider()
                 SettingsSectionTitle("MUSIC")
                 Text("Player artwork", color = SettingsInk, fontSize = 14.sp,

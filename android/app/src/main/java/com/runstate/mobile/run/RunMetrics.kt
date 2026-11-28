@@ -3,6 +3,7 @@ package com.runstate.mobile.run
 import com.runstate.mobile.data.local.DistanceUnit
 import com.runstate.mobile.data.local.MetricSource
 import com.runstate.mobile.data.local.TelemetryCoverage
+import com.runstate.mobile.settings.DistanceAnnouncementCadence
 import kotlin.math.floor
 import kotlin.math.roundToLong
 
@@ -75,66 +76,98 @@ internal data class RunMetrics(
     }
 }
 
-/** A brief GPS recovery may finish a fresh crossing; old or deliberately skipped miles stay silent. */
+/** A brief GPS recovery may finish a fresh crossing; old or deliberately skipped updates stay silent. */
 internal class RunMilestoneAnnouncements(initialDistanceMeters: Double = 0.0) {
-    private var passedMile = mileAt(initialDistanceMeters)
+    // A shared high-water mark prevents changing cadence from replaying a passed distance.
+    private var passedQuarter = quarterAt(initialDistanceMeters)
     private var lastDistanceMeters = initialDistanceMeters
-    private var pendingMile: PendingMile? = null
+    private var lastCadence: DistanceAnnouncementCadence? = null
+    private var pendingMilestone: PendingMilestone? = null
 
     /** A pause, disabled setting or interrupted observation must never become a delayed cue. */
     fun clearPending() {
-        pendingMile = null
+        pendingMilestone = null
     }
 
     fun update(
         metrics: RunMetrics?,
         running: Boolean,
         enabled: Boolean,
-        nowElapsedMillis: Long = metrics?.elapsedMillis ?: 0L
+        nowElapsedMillis: Long = metrics?.elapsedMillis ?: 0L,
+        cadence: DistanceAnnouncementCadence = DistanceAnnouncementCadence.EVERY_MILE
     ): String? {
+        val cadenceChanged = lastCadence != null && lastCadence != cadence
+        lastCadence = cadence
+        if (cadenceChanged) clearPending()
         if (metrics == null) {
-            pendingMile = null
+            clearPending()
             return null
         }
         val distance = metrics.distanceMeters
         if (distance == null) {
-            pendingMile = null
+            clearPending()
             return null
         }
-        val mile = mileAt(distance)
+        val quarter = quarterAt(distance)
+        val stride = cadence.quarterMiles
+        val boundary = quarter / stride * stride
+        val previousBoundary = passedQuarter / stride * stride
         val movedBackward = distance < lastDistanceMeters
         lastDistanceMeters = distance
-        if (!running || !enabled || metrics.source != MetricSource.GPS || movedBackward) {
-            passedMile = maxOf(passedMile, mile)
-            pendingMile = null
+        passedQuarter = maxOf(passedQuarter, quarter)
+        if (!running || !enabled || metrics.source != MetricSource.GPS || movedBackward || cadenceChanged) {
+            clearPending()
             return null
         }
-        if (mile > passedMile) {
-            val previous = passedMile
-            passedMile = mile // Recovery/large jumps cannot queue earlier milestones.
-            pendingMile = if (mile == previous + 1 && distance - mile * METERS_PER_MILE <= MAX_OVERSHOOT_METERS)
-                PendingMile(mile, nowElapsedMillis) else null
+        val overshoot = distance - boundary * METERS_PER_QUARTER_MILE
+        val maxOvershoot = stride * METERS_PER_QUARTER_MILE * MAX_OVERSHOOT_FRACTION
+        if (boundary > previousBoundary) {
+            // Recovery/large jumps cannot queue earlier milestones. Shorter intervals retain
+            // the same ten-percent freshness allowance as the original whole-mile update.
+            pendingMilestone = if (boundary == previousBoundary + stride && overshoot <= maxOvershoot)
+                PendingMilestone(boundary, nowElapsedMillis) else null
         }
-        val pending = pendingMile ?: return null
-        if (mile != pending.number || nowElapsedMillis - pending.observedAtElapsedMillis !in 0L..GPS_GRACE_MILLIS ||
-            distance - mile * METERS_PER_MILE > MAX_OVERSHOOT_METERS) {
-            pendingMile = null
+        val pending = pendingMilestone ?: return null
+        if (boundary != pending.quarter || nowElapsedMillis - pending.observedAtElapsedMillis !in 0L..GPS_GRACE_MILLIS ||
+            overshoot > maxOvershoot) {
+            clearPending()
             return null
         }
         if (metrics.coverage != TelemetryCoverage.COMPLETE) return null
-        pendingMile = null // Once offered to speech it cannot become a duplicate after interruption.
+        clearPending() // Once offered to speech it cannot become a duplicate after interruption.
+        // Whole miles use one full update; a fractional cue must not also fire here.
+        if (boundary % 4 != 0L) return fractionalDistanceText(boundary)
+        val mile = boundary / 4
         val paceSeconds = metrics.paceSecondsPerMeter?.times(METERS_PER_MILE)
             ?.takeIf { it.isFinite() && it > 0 && it < Long.MAX_VALUE.toDouble() }?.roundToLong()
         val activeSeconds = metrics.activeMillis?.div(1_000)
         return listOfNotNull(
-            "$mile ${if (mile == 1) "mile" else "miles"} completed.",
+            "$mile ${if (mile == 1L) "mile" else "miles"} completed.",
             paceSeconds?.let { "Average pace, ${spokenDuration(it)} per mile." },
             activeSeconds?.let { "Active time, ${spokenDuration(it)}." }
         ).joinToString(" ")
     }
 
-    private fun mileAt(distance: Double): Int = if (distance.isFinite() && distance >= 0)
-        floor(distance / METERS_PER_MILE).coerceAtMost(Int.MAX_VALUE.toDouble()).toInt() else 0
+    private fun quarterAt(distance: Double): Long {
+        if (!distance.isFinite() || distance < 0) return 0
+        val maximum = Int.MAX_VALUE.toLong() * 4
+        val candidate = floor(distance / METERS_PER_QUARTER_MILE)
+            .coerceAtMost(maximum.toDouble()).toLong()
+        // Division can round a true boundary (for example 1.75 miles) just below its
+        // integer. Compare the measured distance directly so that boundary fires once.
+        return if (candidate < maximum && distance >= (candidate + 1) * METERS_PER_QUARTER_MILE)
+            candidate + 1 else candidate
+    }
+
+    private fun fractionalDistanceText(quarter: Long): String {
+        val whole = quarter / 4
+        val fraction = when (quarter % 4) {
+            1L -> if (whole == 0L) "A quarter mile" else "$whole and a quarter miles"
+            2L -> if (whole == 0L) "Half a mile" else "$whole and a half miles"
+            else -> if (whole == 0L) "Three quarters of a mile" else "$whole and three quarters miles"
+        }
+        return "$fraction completed."
+    }
 
     private fun spokenDuration(seconds: Long): String {
         val parts = listOf(seconds / 3_600 to "hour", seconds / 60 % 60 to "minute", seconds % 60 to "second")
@@ -142,11 +175,12 @@ internal class RunMilestoneAnnouncements(initialDistanceMeters: Double = 0.0) {
         return parts.ifEmpty { listOf("0 seconds") }.joinToString(", ")
     }
 
-    private data class PendingMile(val number: Int, val observedAtElapsedMillis: Long)
+    private data class PendingMilestone(val quarter: Long, val observedAtElapsedMillis: Long)
 
     private companion object {
         const val METERS_PER_MILE = 1_609.344
-        const val MAX_OVERSHOOT_METERS = 160.9344
+        const val METERS_PER_QUARTER_MILE = METERS_PER_MILE / 4
+        const val MAX_OVERSHOOT_FRACTION = 0.1
         const val GPS_GRACE_MILLIS = 15_000L
     }
 }
