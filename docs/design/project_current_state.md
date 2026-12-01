@@ -5,6 +5,45 @@ metadata:
   type: project
 ---
 
+## December 1 Musixmatch restoration — live source and writing verified
+
+Manley supplied active Basic v2 / Lyrics API Basic subscription evidence. It supersedes his
+older reported unpaid status; the intentionally absent server spending ceiling independently
+prevented analysis even when the subscription was active. Official
+[pricing](https://www.musixmatch.com/pro/api/pricing) confirms $49/month, 5,000 total API calls/day,
+500 lyrics calls/day and **100 analysis calls/day**. Official
+[API methods](https://docs.musixmatch.com/api-methods.md) describe402 when daily usage/balance is
+exhausted. Included catalog requests are accounted as zero incremental request cost, separate
+from the fixed subscription; do not confuse this with a zero overall spending allowance.
+
+Merged only `RUNSTATE_MUSIXMATCH_MAX_CALL_USD=0` into `runstate-reflections`, preserving other
+settings and the overlapping global/runner $10 monthly caps. Render deploy
+`dep-dc7ec697lnhs73bcilp0` went live December1 at15:22:50UTC on unchanged backend code
+`3c951c6344647b1cb61e85e2c511f93758bf94ba`. No Android build, writer prompt, source-selection
+logic, voice, stored run or public preview changed.
+
+**Actual evidence:** one private fictional ten-minute/1,000-meter operation prepared Lovely Day
+by Bill Withers: HTTP200, `READY`, song-study version1. Its final writing returned HTTP502
+`provider_failure`; that response combines upstream error/refusal/truncation/invalid output and
+does not identify which occurred. No raw text or provider source was logged. After reviewing
+duplicate-charge behavior, one separately recorded synthetic run with unchanged facts and the
+same preparation handle returned HTTP200, four nonempty `ANTHROPIC` responses, selected song1
+and `AVAILABLE_FALLBACK`. With only one available analyzed song this is the matched-song writer,
+not source-missing ordinary writing; both snippet fallback/lookup flags were false. There were
+one preparation POST and two distinct writer POSTs, no voice request or phone playback.
+
+The initial failed operation remains protected as pending for24hours; changing requestId alone
+does not permit a new paid generation. Keep the failure visible: one successful follow-up proves
+restored integration, not broad writing reliability or listener approval. A bounded future task
+should add safe failure-category evidence before investigating recurrence, without weakening
+output checks or rewriting the accepted creative prompt. No exact vendor cost was measured.
+
+Existing phones need no update. New runs can prepare music again with their existing cloud/music
+settings and Spotify connection; old saved reflections are not rewritten. Catalog coverage,
+100-analysis daily allowance and AI budget still limit availability. Private scripts/receipts
+are in `docs/local/musixmatch-reactivation-2026-12-01/`; the ordinary proof script cannot silently
+repeat paid work. A local GET-only transport harness issue was fixed before any provider sends.
+
 ## November 28 friend-run improvements — adjustable first implementation
 
 The accepted sequence produced a bounded Android batch; Manley then clarified the future
