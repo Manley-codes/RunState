@@ -5,6 +5,39 @@ metadata:
   type: project
 ---
 
+## December 1 Sample reflection wording — deployed and verified
+
+Manley reports restored music creativity but asks to remove repeated “sample distance” from
+Sample reflections. This phrase was deliberately appended by the backend distance formatter and
+required by ordinary/music writing prompts. Its provenance purpose remains useful internally;
+the app already labels Sample mode, so the qualifier need not interrupt narration.
+
+FIXTURE `distance_text` now uses ordinary numeric wording (including the existing tiny-positive
+distance guard). Shared provider facts carry nullable `distance_source`, retaining FIXTURE through
+both ordinary and music requests; raw metric source and Android sample/PR exclusions are unchanged.
+Ordinary prompt v1.9 and all three music writer variants omit sample/simulated/test/fixture labels
+from narration. Partial-GPS qualification is preserved. The rest of the accepted creative direction,
+study prompts, voices, song selection and stored runs are untouched. Frozen writer fingerprints
+were updated only for this reviewed wording delta; the study fingerprint is unchanged.
+
+**Validation:** Java 17 Maven verify: 332 passed, two intentionally skipped live tests. A first
+local run used IDE Java 25 and encountered three HTTP-parser differences; the intended Java 17
+suite passed. An existing weather prompt assertion now normalizes Windows line endings. Tests
+verify plain sample distance with source retained through both writing paths, all writer variants,
+null source, tiny distances and unchanged partial-GPS wording. Independent review found no blocker.
+All four GitHub CI jobs passed in run46735478694. PR4 merged as
+`356c324b13c0d3c5d54c6795fa8dc847611d1c73`; Render `dep-dc7j1g9ksfps73f5vo00` went live
+December1 at20:42:20UTC on that exact commit. Existing budget/provider settings were retained.
+
+**Live proof:** one new fictional Sample operation prepared Lovely Day/Bill Withers successfully,
+then generated all four analyzed-song reflections with none of the unwanted sample/simulated/
+fixture/test-run/test-distance labels. Exactly one preparation POST and one writer POST; no
+voices or phone playback/data access. Private metadata-only receipt is under
+`docs/local/sample-wording-check-2026-12-01/`; no raw reflection/source/credentials retained.
+This one-case proof does not claim every future model response will comply. No phone update is
+needed. Old saved/cached answers retain their existing text; use a newly generated run to review.
+The earlier opaque writer502 remains a separate documented reliability follow-up.
+
 ## December 1 Musixmatch restoration — live source and writing verified
 
 Manley supplied active Basic v2 / Lyrics API Basic subscription evidence. It supersedes his
