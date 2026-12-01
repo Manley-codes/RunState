@@ -21,6 +21,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class SongReflectionTrialTest {
     @Test
+    void sampleWriterReceivesPlainDistanceWithItsOriginalProvenance() throws Exception {
+        var base = evidence(PreRunEnergy.MODERATE);
+        var sample = new CompletedRunEvidence(base.officialStartEpochMillis(), base.finishEpochMillis(),
+                base.startTimezoneId(), base.activeDurationMillis(),
+                new RunMetricsEvidence(1609.344, MetricSource.FIXTURE, TelemetryCoverage.COMPLETE, DistanceUnit.MILES),
+                base.preRunEnergy(), base.musicContext(), base.weatherContext());
+        var calls = new AtomicInteger();
+        var trial = new SongReflectionTrial((input, prompt, schema) -> {
+            if (!input.has("run_facts")) return notes();
+            calls.incrementAndGet();
+            JsonObject facts = input.getAsJsonObject("run_facts");
+            assertEquals("1.00 miles", facts.get("distance_text").getAsString());
+            assertEquals("FIXTURE", facts.get("distance_source").getAsString());
+            assertTrue(prompt.contains("do not call the run or distance sample"));
+            assertTrue(prompt.contains("partial-GPS wording"));
+            return branches();
+        });
+        var studied = trial.study(material());
+        for (var version : SongReflectionTrial.WriterVersion.values()) {
+            trial.write(sample, studied, null, SongReflectionTrial.CreativeApproach.AUTO, version);
+        }
+        assertEquals(SongReflectionTrial.WriterVersion.values().length, calls.get());
+        assertEquals(MetricSource.FIXTURE, sample.metrics().source());
+    }
+
+    @Test
     void separateSourceStudyAndFreshFactsWriterHaveExactlyTheColdInputsAndFrozenPrompts() throws Exception {
         var coldInputs = new java.util.ArrayList<JsonObject>();
         var warmInputs = new java.util.ArrayList<JsonObject>();
@@ -44,7 +70,7 @@ public class SongReflectionTrialTest {
         assertEquals(coldInputs, warmInputs);
         assertEquals(coldPrompts, warmPrompts);
         String[] hashes = {"41ddf6d72b2e12487ed6efeddd647297d0f33b4c2c55d9615434a20f352865cc",
-                "a3f07cad9f9ab8483d9e251e95345733cc803b823888f7635936e4f9109a3128"};
+                "798fc056f5533aecb82ef4b5ec84ec67638226fc09712a3372d731414a1187fd"};
         for (int index = 0; index < hashes.length; index++) {
             String normalized = warmPrompts.get(index).replace("\r\n", "\n");
             assertEquals(hashes[index], java.util.HexFormat.of().formatHex(java.security.MessageDigest
@@ -516,7 +542,7 @@ public class SongReflectionTrialTest {
                 target.get("intended_effect").getAsString());
         assertEquals(notes(), input.get("liner_notes"), "The direction travels in its own slots, not as liner notes");
         String writerPrompt = prompts.get(1).replace("\r\n", "\n");
-        assertEquals("a3f07cad9f9ab8483d9e251e95345733cc803b823888f7635936e4f9109a3128",
+        assertEquals("798fc056f5533aecb82ef4b5ec84ec67638226fc09712a3372d731414a1187fd",
                 java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                         .digest(writerPrompt.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
     }
