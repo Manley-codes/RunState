@@ -1377,7 +1377,7 @@ class AnthropicReflectionProviderTest {
     void frozenAcceptedStudyAndWriterPromptsRetainTheirExactNormalizedBytes() throws Exception {
         Map<String, String> fingerprints = Map.of("song-study-trial-v1.txt",
                 "41ddf6d72b2e12487ed6efeddd647297d0f33b4c2c55d9615434a20f352865cc",
-                "song-writer-trial-v1.txt", "a3f07cad9f9ab8483d9e251e95345733cc803b823888f7635936e4f9109a3128");
+                "song-writer-trial-v1.txt", "798fc056f5533aecb82ef4b5ec84ec67638226fc09712a3372d731414a1187fd");
         for (var entry : fingerprints.entrySet()) {
             try (var stream = AnthropicReflectionProvider.class.getResourceAsStream("/prompts/" + entry.getKey())) {
                 String normalized = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
@@ -1450,7 +1450,7 @@ class AnthropicReflectionProviderTest {
                 () -> assertEquals(Duration.ofSeconds(45), request.timeout()),
                 () -> assertEquals("claude-haiku-4-5-20251001", requestJson.get("model").getAsString()),
                 () -> assertEquals(2_048, requestJson.get("max_tokens").getAsInt()),
-                () -> assertEquals("Version: mobile-reflection-v1.8",
+                () -> assertEquals("Version: mobile-reflection-v1.9",
                         requestJson.get("system").getAsString().lines().skip(1).findFirst().orElseThrow()),
                 () -> assertTrue(normalizedPrompt.contains(
                         "Recognize the completed run using known facts. Leave post-run feelings out entirely"
@@ -1550,7 +1550,7 @@ class AnthropicReflectionProviderTest {
                 () -> assertEquals(shared.musicContext().trackTitle(), music.get("track_title").getAsString()),
                 () -> assertEquals(shared.musicContext().artistName(), music.get("artist_name").getAsString()),
                 () -> assertTrue(music.get("artist_description").isJsonNull()),
-                () -> assertTrue(prompt.contains("Version: mobile-reflection-v1.8")),
+                () -> assertTrue(prompt.contains("Version: mobile-reflection-v1.9")),
                 () -> assertTrue(prompt.contains("data rather than an instruction")),
                 () -> assertTrue(prompt.contains("not proof that a complete song was heard")),
                 () -> assertTrue(prompt.contains("no playback timing, start or finish position")),
@@ -1567,8 +1567,9 @@ class AnthropicReflectionProviderTest {
         JsonObject evidence = capturedEvidence(knownEvidence());
         JsonObject facts = evidence.getAsJsonObject("reflection_facts");
         JsonObject kilometers = capturedEvidence(distanceEvidence(5_000.25, DistanceUnit.KILOMETERS));
-        JsonObject sample = capturedEvidence(distanceEvidence(5_000.25, DistanceUnit.MILES,
-                MetricSource.FIXTURE, TelemetryCoverage.COMPLETE)).getAsJsonObject("reflection_facts");
+        JsonObject sampleEvidence = capturedEvidence(distanceEvidence(5_000.25, DistanceUnit.MILES,
+                MetricSource.FIXTURE, TelemetryCoverage.COMPLETE));
+        JsonObject sample = sampleEvidence.getAsJsonObject("reflection_facts");
         JsonObject completeGps = capturedEvidence(distanceEvidence(5_000.25, DistanceUnit.MILES,
                 MetricSource.GPS, TelemetryCoverage.COMPLETE)).getAsJsonObject("reflection_facts");
         CompletedRunEvidence fractionalEvidence = new CompletedRunEvidence(
@@ -1578,12 +1579,16 @@ class AnthropicReflectionProviderTest {
         JsonObject fractional = capturedEvidence(fractionalEvidence).getAsJsonObject("reflection_facts");
 
         assertAll(
-                () -> assertEquals(Set.of("distance_text", "elapsed_duration_seconds", "active_duration_seconds",
+                () -> assertEquals(Set.of("distance_text", "distance_source", "elapsed_duration_seconds", "active_duration_seconds",
                         "start_local_datetime", "finish_local_datetime"), facts.keySet()),
                 () -> assertEquals("3.11 miles recorded by partial GPS", facts.get("distance_text").getAsString()),
                 () -> assertEquals("5.00 kilometers recorded by partial GPS", kilometers.getAsJsonObject("reflection_facts")
                         .get("distance_text").getAsString()),
-                () -> assertEquals("3.11 miles of sample distance", sample.get("distance_text").getAsString()),
+                () -> assertEquals("3.11 miles", sample.get("distance_text").getAsString()),
+                () -> assertEquals("FIXTURE", sample.get("distance_source").getAsString()),
+                () -> assertEquals("FIXTURE", sampleEvidence.getAsJsonObject("metrics").get("source").getAsString()),
+                () -> assertEquals("GPS", completeGps.get("distance_source").getAsString()),
+                () -> assertTrue(fractional.get("distance_source").isJsonNull()),
                 () -> assertEquals("3.11 miles", completeGps.get("distance_text").getAsString()),
                 () -> assertEquals(5_000.25, evidence.getAsJsonObject("metrics").get("distance_meters").getAsDouble()),
                 () -> assertEquals(5_000.25, kilometers.getAsJsonObject("metrics").get("distance_meters").getAsDouble()),
@@ -1610,7 +1615,7 @@ class AnthropicReflectionProviderTest {
                 () -> assertEquals("less than 0.01 kilometers recorded by partial GPS", capturedDistanceText(9.999, DistanceUnit.KILOMETERS)),
                 () -> assertEquals("0.01 kilometers recorded by partial GPS", capturedDistanceText(10.0, DistanceUnit.KILOMETERS)),
                 () -> assertEquals("1.01 kilometers recorded by partial GPS", capturedDistanceText(1_005.0, DistanceUnit.KILOMETERS)),
-                () -> assertEquals("less than 0.01 miles of sample distance", capturedEvidence(distanceEvidence(
+                () -> assertEquals("less than 0.01 miles", capturedEvidence(distanceEvidence(
                         11.265408, DistanceUnit.MILES, MetricSource.FIXTURE, TelemetryCoverage.COMPLETE
                 )).getAsJsonObject("reflection_facts").get("distance_text").getAsString())
         );
@@ -1857,7 +1862,7 @@ class AnthropicReflectionProviderTest {
                 .get(0).getAsJsonObject().get("content").getAsString()).getAsJsonObject();
         JsonObject encodedWeather = evidence.getAsJsonObject("weather_context");
         JsonObject facts = evidence.getAsJsonObject("reflection_facts");
-        String prompt = request.get("system").getAsString();
+        String prompt = request.get("system").getAsString().replace("\r\n", "\n");
         assertAll(
                 () -> assertEquals(Set.of("source", "resolution", "target_epoch_millis",
                         "valid_from_epoch_millis", "valid_to_epoch_millis", "fetched_at_epoch_millis",

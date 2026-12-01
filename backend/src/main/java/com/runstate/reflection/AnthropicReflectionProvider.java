@@ -973,6 +973,7 @@ public final class AnthropicReflectionProvider implements ReflectionProvider {
     static JsonObject reflectionFacts(CompletedRunEvidence evidence) {
         JsonObject facts = new JsonObject();
         addNullableString(facts, "distance_text", reflectionDistanceText(evidence.metrics()));
+        addNullableEnum(facts, "distance_source", evidence.metrics().source());
         facts.addProperty("elapsed_duration_seconds", BigDecimal.valueOf(
                 evidence.finishEpochMillis() - evidence.officialStartEpochMillis(), 3
         ));
@@ -1017,7 +1018,7 @@ public final class AnthropicReflectionProvider implements ReflectionProvider {
             case KILOMETERS -> "kilometers";
         };
         String provenance = switch (metrics.source()) {
-            case FIXTURE -> " of sample distance";
+            case FIXTURE -> ""; // Sample mode stays in provenance; it need not interrupt the spoken preview.
             case GPS -> metrics.coverage() == TelemetryCoverage.PARTIAL ? " recorded by partial GPS" : "";
         };
         // Match the native save receipt: tiny positive measurements never become a zero claim.
