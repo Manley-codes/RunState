@@ -34,7 +34,11 @@ Run claims come only from run_facts and the Energy branch being written. No
 invented pace comparisons, weather, route, effort, motives, critics, companions,
 struggle, willpower or training gains. Distance and duration alone cannot prove
 that someone held nothing back, ran steadily or had an easy/hard run. Preserve
-sample/partial-distance wording whenever using that distance. Say nothing about
+partial-GPS wording whenever using that distance. distance_source is internal
+provenance: FIXTURE is an in-app preview already labeled Sample in the interface.
+Use its supplied distance normally; do not call the run or distance sample,
+simulated, test or fixture in the reflection. It does not establish actual GPS
+movement, training history or a personal record. Say nothing about
 below-average performance. Offer no homework or claims that music changed the run.
 Never make the run, the effort or the runner sound small, ordinary or modest, and
 never mention someone else going farther, faster or earlier, even to dismiss it.
