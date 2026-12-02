@@ -8,6 +8,31 @@ status: v0.4 — August 13 working proof recorded; execution remains open and is
 
 # RunState — Creative Direction (v0.4)
 
+## December 1 — post-run photo concepts: preferred references saved
+
+Manley likes the nine static photo/reflection studies and selected **#2, #6, #9, #5**, in
+that exact preference order. Save these as the preferred directions; he anticipates a few
+adjustments. This is reference selection, not a final screen specification or permission to
+implement/publish a new screen. No particular adjustment has been requested yet.
+
+| Preference | Original number | Identifying design | Durable private copy |
+| --- | --- | --- | --- |
+| 1 | #2 | Daylight After the Run — light blue, run selfie above life portrait, open type and Energy change. | `../local/post-run-concepts-2026-12-01/favorite-1-concept-02-daylight.png` |
+| 2 | #6 | Off the Clock — dark runner/guitarist pairing with a strong central metric strip. | `../local/post-run-concepts-2026-12-01/favorite-2-concept-06-music.png` |
+| 3 | #9 | The Quiet Portrait — monochrome life portrait, circular color run inset and clean bottom statistics. | `../local/post-run-concepts-2026-12-01/favorite-3-concept-09-quiet-portrait.png` |
+| 4 | #5 | The Maker's Day — large pottery studio photo, overlapping smaller run portrait and adjacent statistics. | `../local/post-run-concepts-2026-12-01/favorite-4-concept-05-maker.png` |
+
+The accepted conceptual direction is the **whole person outside running alongside their run**:
+fashion is only one possible image, alongside family, hobbies, creative projects and ordinary
+portraits. Do not narrow this to professional achievement or imply running causes success in
+another area. Preserve the original concept numbers when discussing future refinements.
+
+#2 uses a generated interpretation of Manley's supplied photos; the other three use fictional
+AI-generated people. Statistics, Energy changes and short reflection lines are illustrative,
+not real run evidence or individually approved product copy. The map study remains an explored
+alternative, not a selected favorite. Private README records provenance and scope; all four
+PNG copies match their originals by SHA-256. No app, public preview or behavior changes.
+
 **October 29 — native Music Reflection Demo installed and verified.** Preserve the accepted
 Active Run and Completion designs: Settings → **Music Reflection Demo** opens at 2.75mi/28 active
 minutes/30 elapsed/High Energy, then distance → circular Lizzo album/controls → Pause/Stop →
