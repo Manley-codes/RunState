@@ -13,13 +13,28 @@ status: v0.4 — August 13 working proof recorded; execution remains open and is
 Manley likes the nine static photo/reflection studies and selected **#2, #6, #9, #5**, in
 that exact preference order. Save these as the preferred directions; he anticipates a few
 adjustments. This is reference selection, not a final screen specification or permission to
-implement/publish a new screen. No particular adjustment has been requested yet.
+implement/publish a new screen. The later requested single-photo variation is recorded below.
 
 **December 2 update:** add **#7 — An Everyday Ritual** to the saved collection. Manley says
 he will likely use all five as templates in the app. Preserve a multi-template direction,
 with further adjustments open; do not force a single winning design. The original four's
 ranking remains recorded, and #7 has no specified rank. This step saves a candidate, not an
 implementation of a template picker or photo-handling workflow.
+
+**December 2 content clarification:** templates should be discovered through visual examples,
+without named themes or assigned content roles such as "This run" / "Beyond the run". Slots
+may contain photos, maps, shoes, reflections or other meaningful content. The running/life
+pairing is an encouraged example, not a requirement. Do not encourage or implement reusable
+default photos, automatic photo carry-over or reuse prompts; manual reselection remains fine.
+Internal direction names below are reference identifiers only. The rest of the discussion
+plan is broadly accepted; app work remains review/planning only.
+
+**December 2 single-photo #2 variation created and saved:**
+`../local/post-run-concepts-2026-12-01/concept-02-single-photo-v1.png` removes only the lower
+lounge photo and rebalances the hero and light-blue information section. Distance, pace,
+active time, caption, Energy change, total mileage, branding and navigation are retained.
+This additional static preview awaits feedback; it does not replace original #2. The private
+README preserves the generation prompt/source and verification. No app/public-preview change.
 
 | Preference | Original number | Identifying design | Durable private copy |
 | --- | --- | --- | --- |
@@ -29,15 +44,15 @@ implementation of a template picker or photo-handling workflow.
 | 4 | #5 | The Maker's Day — large pottery studio photo, overlapping smaller run portrait and adjacent statistics. | `../local/post-run-concepts-2026-12-01/favorite-4-concept-05-maker.png` |
 | Added December 2; unranked | #7 | An Everyday Ritual — pale sage, gardening portrait and mileage column above the older runner's park portrait. | `../local/post-run-concepts-2026-12-01/concept-07-everyday-ritual.png` |
 
-The accepted conceptual direction is the **whole person outside running alongside their run**:
-fashion is only one possible image, alongside family, hobbies, creative projects and ordinary
-portraits. Do not narrow this to professional achievement or imply running causes success in
-another area. Preserve the original concept numbers when discussing future refinements.
+The running/life examples can express the whole person, including family, hobbies, creative
+projects and ordinary portraits. This is an inspiration, not a content restriction: the user's
+December 2 clarification above governs. Do not narrow this to professional achievement or imply
+running causes success in another area. Preserve concept numbers for review conversations.
 
 #2 uses a generated interpretation of Manley's supplied photos; the other four use fictional
 AI-generated people. Statistics, Energy changes and short reflection lines are illustrative,
 not real run evidence or individually approved product copy. The map study remains an explored
-alternative, not a selected favorite. Private README records provenance and scope; all five
+alternative, not a selected favorite. Private README records provenance and scope; all six
 PNG copies match their originals by SHA-256. No app, public preview or behavior changes.
 
 **October 29 — native Music Reflection Demo installed and verified.** Preserve the accepted
