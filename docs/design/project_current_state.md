@@ -23,8 +23,10 @@ The two manual pauses were excluded correctly. A rejected GPS callback observed 
 the final Pause arrived after Pause committed, incorrectly making otherwise continuous coverage
 PARTIAL. The fix narrowly tolerates proven same-session NOT_RUNNING tail callbacks within one
 second of a saved Pause, without accepting their distance or weakening the existing gap budgets.
-Frozen past runs and recorded distances are unchanged. Strava may use different moving-time
-rules; its actual saved distance/moving/elapsed values are still needed for a fair comparison.
+Frozen past runs and recorded distances are unchanged. Manley subsequently supplied Strava's
+distance, pace and reported duration: the rounded distance matches RunState, while counted time
+is shorter. This primarily explains the pace difference; Strava elapsed time and actual pause
+settings are still unknown. Do not silently introduce auto-pause or increase GPS distance.
 
 Repair scope:
 - Spotify reconnects silently after durable Resume and bounded foreground connection/query
