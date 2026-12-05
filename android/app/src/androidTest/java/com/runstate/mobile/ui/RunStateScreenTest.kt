@@ -3172,6 +3172,10 @@ class RunStateScreenTest {
     fun shortRunSaveUsesTheNormalDurableCompletion() = shortRunDecisionThroughRoot(save = true)
 
     @Test
+    fun pendingReflectionChecksKeepTheSameCompletionAudioUntilSave() =
+        shortRunDecisionThroughRoot(save = true, verifyPendingRetry = true)
+
+    @Test
     fun shortRunDecisionSurvivesScreenRestorationWithoutSaving() =
         shortRunDecisionThroughRoot(save = false, restore = true)
 
@@ -3299,7 +3303,7 @@ class RunStateScreenTest {
     /** Real root + real isolated Room: these actions never touch the phone's runstate.db. */
     private fun shortRunDecisionThroughRoot(save: Boolean, restore: Boolean = false,
         verifyReflectionAcknowledgement: Boolean = false, deleteSaved: Boolean = false,
-        restoreDeletedRecap: Boolean = false) {
+        restoreDeletedRecap: Boolean = false, verifyPendingRetry: Boolean = false) {
         val database = Room.inMemoryDatabaseBuilder(
             ApplicationProvider.getApplicationContext(), RunStateDatabase::class.java).build()
         val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -3314,11 +3318,15 @@ class RunStateScreenTest {
             PreparedRunFactory(clock, { ZoneOffset.UTC }, { id }), appScope,
             database.locationDao())
         val exactReflection = "The prepared reply waits for the runner's check-in."
-        val reflectionOwner = if (verifyReflectionAcknowledgement)
+        val pendingReflection = kotlinx.coroutines.CompletableDeferred<com.runstate.mobile.reflection.ReflectionCandidates>()
+        var reflectionRequests = 0
+        val reflectionOwner = if (verifyReflectionAcknowledgement || verifyPendingRetry)
             com.runstate.mobile.reflection.RunReflectionCoordinator(database.runDao(),
                 com.runstate.mobile.reflection.RoomReflectionStore(database.reflectionDao()),
                 com.runstate.mobile.reflection.ReflectionGateway {
-                    com.runstate.mobile.reflection.ReflectionCandidates("Spent reply.", "Good reply.",
+                    reflectionRequests++
+                    if (verifyPendingRetry) pendingReflection.await()
+                    else com.runstate.mobile.reflection.ReflectionCandidates("Spent reply.", "Good reply.",
                         "Powered reply.", exactReflection)
                 }, appScope, quietWindowMillis = 0L, nowMillis = { time }) else null
         var shown by mutableStateOf(true)
@@ -3326,10 +3334,10 @@ class RunStateScreenTest {
         var restoredDeletion: kotlinx.coroutines.Deferred<Boolean>? = null
         var receipts = 0
         var reflections = 0
-        val testConnection = com.runstate.mobile.ReflectionConnectionState.Hosted(
-            com.runstate.mobile.reflection.ReflectionConnectionConfig(
-                "https://example.com/api/reflections/candidates", "x".repeat(48)))
+        val audioSessions = mutableListOf<CompletionAudioSession>()
+        val testConnection = com.runstate.mobile.ReflectionConnectionState.Local
         val silentSpeaker = object : ReflectionSpeaker {
+            override fun attachCompletionAudio(session: CompletionAudioSession) { audioSessions += session }
             override fun speak(text: String) { reflections++ }
             override fun speakReceipt(text: String, onFinished: () -> Unit) {
                 if (text != "How’s your energy now?") receipts++
@@ -3339,6 +3347,14 @@ class RunStateScreenTest {
             override fun close() = Unit
         }
         try {
+            // This fixture uses only the in-memory gateway. Allow the debug local-connection
+            // gate without showing an Android 37 permission dialog that backgrounds its audio.
+            // A dummy hosted URL would still probe real access and correctly refuse this request.
+            if (reflectionOwner != null && android.os.Build.VERSION.SDK_INT >= 37) {
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                instrumentation.uiAutomation.grantRuntimePermission(
+                    instrumentation.targetContext.packageName, "android.permission.ACCESS_LOCAL_NETWORK")
+            }
             runBlocking {
                 coordinator.initialize()
                 coordinator.beginCountdown()
@@ -3365,8 +3381,7 @@ class RunStateScreenTest {
                     remember { MutableStateFlow(RunTrackingServiceState.Idle) },
                     LocalLifecycleOwner.current.lifecycle,
                     completionSpeakerFactory = { silentSpeaker },
-                    // The gateway above is in-memory. A dummy hosted configuration avoids
-                    // Android 37's unrelated LAN permission dialog in this journey test.
+                    // The gateway and its admission above are isolated from every hosted service.
                     reflectionConnection = testConnection)
             }
             composeTestRule.waitUntil(5_000L) {
@@ -3423,6 +3438,32 @@ class RunStateScreenTest {
             assertEquals(if (save) 1 else 0, receipts)
             assertEquals(0, reflections)
             if (save) {
+                if (verifyPendingRetry) {
+                    composeTestRule.onNodeWithText("Not sure").performScrollTo().performClick()
+                    composeTestRule.waitUntil(5_000L) {
+                        reflectionOwner?.state?.value is RunReflectionState.Preparing && reflectionRequests == 1 &&
+                            composeTestRule.onAllNodesWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    lateinit var originalSession: CompletionAudioSession
+                    composeTestRule.runOnIdle { originalSession = audioSessions.first() }
+                    repeat(2) {
+                        composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).performScrollTo()
+                            .assertTextEquals("Check again").performClick()
+                    }
+                    composeTestRule.runOnIdle {
+                        assertTrue("Checking pending work must not cancel the current pause", originalSession.canContinue)
+                        assertTrue(audioSessions.all { it === originalSession })
+                        assertEquals(1, reflectionRequests)
+                        pendingReflection.complete(com.runstate.mobile.reflection.ReflectionCandidates(
+                            "Spent reply.", "Good reply.", "Powered reply.", exactReflection))
+                    }
+                    composeTestRule.waitUntil(5_000L) { reflections == 1 }
+                    composeTestRule.runOnIdle {
+                        assertTrue("Successful delivery must retain completion ownership until Save", originalSession.canContinue)
+                        assertTrue(audioSessions.all { it === originalSession })
+                        assertEquals(1, reflectionRequests)
+                    }
+                }
                 if (verifyReflectionAcknowledgement) {
                     composeTestRule.waitUntil(5_000L) {
                         reflectionOwner?.state?.value is RunReflectionState.Ready
@@ -3683,6 +3724,7 @@ class RunStateScreenTest {
             RunCompleteReflectionDisplay.Failed, RunCompleteReflectionDisplay.ConnectionNeeded)) {
             composeTestRule.runOnIdle { display = state }
             composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_TAG).assertDoesNotExist()
+            composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).assertDoesNotExist()
             composeTestRule.onNodeWithTag(RUN_COMPLETE_ENERGY_TAG).assertExists()
             composeTestRule.onNodeWithText("Energy +").assertDoesNotExist()
             composeTestRule.onNodeWithTag(RUN_COMPLETE_SAVE_ACTIVITY_TAG).assertIsEnabled()
@@ -7182,6 +7224,91 @@ class RunStateScreenTest {
         assertEquals(1, actions.reflectionRetries)
         assertEquals(0, actions.startAnothers)
         composeTestRule.onNodeWithText(START_ANOTHER).assertIsDisplayed()
+    }
+
+    @Test
+    fun completionConnectionAndPendingRecoveryRemainExplicitAndKeepSaveSeparate() {
+        var display by mutableStateOf<RunCompleteReflectionDisplay>(RunCompleteReflectionDisplay.ConnectionNeeded)
+        var enabled by mutableStateOf(false)
+        var retries = 0
+        var saves = 0
+        composeTestRule.setContent {
+            RunCompleteScreen(fixtureMetrics(), display, { retries++ }, {}, true,
+                selectedEnergy = ReflectionBranch.NO_SELECTION, energyEnabled = true,
+                onSaveActivity = { saves++ }, reflectionRetryEnabled = enabled,
+                reflectionRetryError = "Still unavailable. Your activity is safe.")
+        }
+        composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).performScrollTo()
+            .assertIsNotEnabled()
+        composeTestRule.onNodeWithText("Still unavailable. Your activity is safe.").assertExists()
+        composeTestRule.runOnIdle { assertEquals(0, retries); enabled = true }
+        composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).performClick()
+        composeTestRule.runOnIdle { display = RunCompleteReflectionDisplay.Preparing }
+        composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).performScrollTo()
+            .assertTextEquals("Check again").performClick()
+        composeTestRule.runOnIdle { assertEquals(2, retries); assertEquals(0, saves) }
+        composeTestRule.onNodeWithTag(RUN_COMPLETE_SAVE_ACTIVITY_TAG).assertIsEnabled()
+        composeTestRule.runOnIdle { display = RunCompleteReflectionDisplay.Ready("Exact recovered words.") }
+        composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).assertDoesNotExist()
+        composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_TEXT_TAG).assertTextEquals("Exact recovered words.")
+    }
+
+    @Test
+    fun recapOffersExplicitRecoveryForFailedMissingAndPendingReflections() {
+        var item by mutableStateOf(RunHistoryItem("recap-retry", "Dec 4, 2026", fixtureMetrics(),
+            "FAILED", null, null, false))
+        var retries = 0
+        var enabled by mutableStateOf(true)
+        composeTestRule.setContent {
+            RunActivityRecapScreen(item, null, {}, {}, onRetryReflection = { retries++ },
+                reflectionRetryEnabled = enabled)
+        }
+        composeTestRule.runOnIdle { assertEquals(0, retries) }
+        for (status in listOf("FAILED", null, "PENDING")) {
+            composeTestRule.runOnIdle { item = item.copy(reflectionStatus = status) }
+            composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).performScrollTo()
+                .assertTextEquals(if (status == "PENDING") "Check again" else "Retry reflection")
+                .performClick()
+        }
+        composeTestRule.onNodeWithText("Preparing your reflection…").assertExists()
+        composeTestRule.runOnIdle { assertEquals(3, retries); enabled = false }
+        composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).assertIsNotEnabled()
+        composeTestRule.runOnIdle {
+            item = item.copy(reflectionStatus = "READY", reflectionText = "  Exact recovered reflection.  ")
+        }
+        composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_RETRY_TAG).assertDoesNotExist()
+        composeTestRule.onNodeWithTag(RUN_COMPLETE_REFLECTION_TEXT_TAG)
+            .assertTextEquals("  Exact recovered reflection.  ")
+        composeTestRule.runOnIdle { assertEquals(3, retries) }
+    }
+
+    @Test
+    fun historyOffersRecoveryForFailedMissingAndPendingWithoutStartingAudio() {
+        val id = "history-retry"
+        var item by mutableStateOf(RunHistoryItem(id, "Dec 4, 2026", historyMetrics(),
+            "FAILED", null, null, false))
+        val retries = mutableListOf<String>()
+        composeTestRule.setContent {
+            RunHistoryScreen(listOf(item), {}, { retries += it }, speakerFactory = {
+                throw AssertionError("Recovery must not create a voice player")
+            })
+        }
+        composeTestRule.onNodeWithTag(RUN_HISTORY_ROW_TAG_PREFIX + id).performClick()
+        composeTestRule.runOnIdle { assertTrue(retries.isEmpty()) }
+        for (status in listOf("FAILED", null, "PENDING")) {
+            composeTestRule.runOnIdle { item = item.copy(reflectionStatus = status) }
+            composeTestRule.onNodeWithTag(RUN_HISTORY_RETRY_TAG_PREFIX + id).performScrollTo()
+                .assertTextEquals(if (status == "PENDING") "Check again" else "Retry reflection")
+                .performClick()
+        }
+        composeTestRule.runOnIdle {
+            assertEquals(listOf(id, id, id), retries)
+            item = item.copy(reflectionStatus = "READY", reflectionText = "Recovered exact saved words.")
+        }
+        composeTestRule.onNodeWithTag(RUN_HISTORY_RETRY_TAG_PREFIX + id).assertDoesNotExist()
+        composeTestRule.onNodeWithTag(RUN_HISTORY_REFLECTION_TAG_PREFIX + id)
+            .assertTextEquals("Recovered exact saved words.")
+        composeTestRule.runOnIdle { assertEquals(listOf(id, id, id), retries) }
     }
 
     @Test

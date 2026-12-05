@@ -21,6 +21,8 @@ import kotlin.math.max
  * Recovery requires a fresh anchor with unchanged distance: rejected movement is never bridged.
  * Interior usable fixes still obey the distance policy's 15-second source-time limit. Accurate
  * stationary fixes count as coverage even though they deliberately add no distance.
+ * A callback observed within one GPS sampling interval before a saved Pause can reach Room
+ * after that Pause. Its NOT_RUNNING rejection stays unmeasured tail, never accepted distance.
  *
  * Lifecycle marks must share one process and agree with the wall timeline within 250 ms, both
  * at each boundary and for total active duration. GPS epoch time may have a stable offset from
@@ -35,6 +37,8 @@ internal object GpsCoverageEvaluator {
     internal const val LIFECYCLE_CLOCK_TOLERANCE_MILLIS = 250L
     internal const val MAX_SOURCE_CLOCK_OFFSET_MILLIS = 2_000L
     internal const val SOURCE_CLOCK_TOLERANCE_MILLIS = 1_000L
+    // The recorder requests one-second fixes. This only excuses a narrow Pause delivery race.
+    private const val MAX_PAUSE_CALLBACK_LEAD_MILLIS = 1_000L
 
     private val distanceConfig = GpsDistanceConfig()
     private val delayedReasons = setOf(GpsSampleStatus.REJECTED_OUT_OF_ORDER.name, "OUT_OF_ORDER")
@@ -130,7 +134,7 @@ internal object GpsCoverageEvaluator {
             when (transition.transitionType) {
                 RunTransitionType.PAUSE -> {
                     val start = openStart ?: return false
-                    if (mono > start) intervals.add(RunningInterval(start, mono))
+                    if (mono > start) intervals.add(RunningInterval(start, mono, endedByPause = true))
                     openStart = null
                 }
                 RunTransitionType.RESUME -> {
@@ -142,7 +146,9 @@ internal object GpsCoverageEvaluator {
         }
         if (run.state == StoredRunState.RUNNING) {
             val start = openStart ?: return false
-            if (now.elapsedRealtimeMillis > start) intervals.add(RunningInterval(start, now.elapsedRealtimeMillis))
+            if (now.elapsedRealtimeMillis > start) {
+                intervals.add(RunningInterval(start, now.elapsedRealtimeMillis, endedByPause = false))
+            }
         } else if (openStart != null) return false
         if (intervals.isEmpty()) return false
         val monoActive = intervals.fold(0L) { total, interval ->
@@ -191,6 +197,22 @@ internal object GpsCoverageEvaluator {
             }
             if (lastEvidenceMono?.let { mono <= it } == true) return false
             lastEvidenceMono = mono
+            if (!point.acceptedForDistance && point.rejectionReason == "NOT_RUNNING") {
+                // Room can commit Pause between receiving a fix and storing it. Only a
+                // source fix immediately before that proven Pause qualifies. Do not move
+                // lastFix: the whole tail after the last usable point must still fit the
+                // ordinary edge/total budget, and no rejected distance may be restored.
+                if (!interval.endedByPause ||
+                    interval.end - mono !in 0L..MAX_PAUSE_CALLBACK_LEAD_MILLIS ||
+                    interval.lastFix == null || interval.recoveryPending ||
+                    point.segmentDistanceMeters != null || point.cumulativeDistanceMeters != null ||
+                    !sourceClocksAgree(point.observedAtEpochMillis, mono)
+                ) return false
+                interval.hasRejectedPauseTail = true
+                return@forEach
+            }
+            // A boundary race is a tail, not permission to ignore a hole inside a section.
+            if (interval.hasRejectedPauseTail) return false
             // An honestly inaccurate acquisition point before the first anchor is part
             // of the already allowed starting edge, not an interior recording gap. Its
             // source clock must still be valid and agree with the eventual anchor. No
@@ -302,8 +324,10 @@ internal object GpsCoverageEvaluator {
     private data class RunningInterval(
         val start: Long,
         val end: Long,
+        val endedByPause: Boolean,
         var firstFix: Long? = null,
         var lastFix: Long? = null,
-        var recoveryPending: Boolean = false
+        var recoveryPending: Boolean = false,
+        var hasRejectedPauseTail: Boolean = false
     )
 }

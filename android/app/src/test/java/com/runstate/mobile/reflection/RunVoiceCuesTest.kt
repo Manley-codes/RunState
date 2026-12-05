@@ -94,6 +94,67 @@ class RunVoiceCuesTest {
         assertNull(free.audioFor(ENERGY_QUESTION_TEXT))
     }
 
+    @Test fun fixedCueFetchedAtPlaybackIsReusedAfterRestartWithoutAnotherRequest() = runBlocking {
+        val requested = mutableListOf<String>()
+        val first = cache { requested += it; it.toByteArray() }
+        assertArrayEquals(ENERGY_QUESTION_TEXT.toByteArray(), first.synthesize(ENERGY_QUESTION_TEXT))
+        assertArrayEquals(ENERGY_QUESTION_TEXT.toByteArray(), first.audioFor(ENERGY_QUESTION_TEXT))
+        first.synthesize(ENERGY_QUESTION_TEXT)
+        assertEquals(listOf(ENERGY_QUESTION_TEXT), requested)
+
+        val reopened = cache { error("The stored fixed cue must work without network access") }
+        assertArrayEquals(ENERGY_QUESTION_TEXT.toByteArray(), reopened.synthesize(ENERGY_QUESTION_TEXT))
+        assertArrayEquals(ENERGY_QUESTION_TEXT.toByteArray(), reopened.audioFor(ENERGY_QUESTION_TEXT))
+    }
+
+    @Test fun dynamicRunFactsAreNeverSavedOrHeldInTheFixedCueCache() = runBlocking {
+        val text = "1 mile completed. Average pace, 9 minutes, 24 seconds per mile."
+        val requested = mutableListOf<String>()
+        val cues = cache { requested += it; it.toByteArray() }
+        repeat(2) { assertArrayEquals(text.toByteArray(), cues.synthesize(text)) }
+        assertEquals(listOf(text, text), requested)
+        assertNull(cues.audioFor(text))
+        assertNull(files().read("hosted-test", text))
+        assertFalse(folder.root.resolve("fixed-run-voice").exists())
+    }
+
+    @Test fun playbackSharesAnInFlightFixedCueButDynamicUpdatesDoNotWaitBehindIt() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val releaseFixed = CompletableDeferred<Unit>()
+        val requested = mutableListOf<String>()
+        val cues = cache {
+            requested += it
+            if (it == ENERGY_QUESTION_TEXT) { started.complete(Unit); releaseFixed.await() }
+            it.toByteArray()
+        }
+        val preparation = launch { cues.prefetch(listOf(ENERGY_QUESTION_TEXT)) }
+        started.await()
+        val playback = launch {
+            assertArrayEquals(ENERGY_QUESTION_TEXT.toByteArray(), cues.synthesize(ENERGY_QUESTION_TEXT))
+        }
+        val dynamic = "Half a mile completed."
+        assertArrayEquals(dynamic.toByteArray(), cues.synthesize(dynamic))
+        releaseFixed.complete(Unit)
+        preparation.join()
+        playback.join()
+        assertEquals(listOf(ENERGY_QUESTION_TEXT, dynamic), requested)
+    }
+
+    @Test fun disconnectedOnDemandResponsesCannotPlayOrRestoreAnyVoice() = runBlocking {
+        for (line in listOf(ENERGY_QUESTION_TEXT, "2 miles completed.")) {
+            val started = CompletableDeferred<Unit>()
+            val response = CompletableDeferred<ByteArray>()
+            val cues = cache { started.complete(Unit); response.await() }
+            val pending = launch { assertNull(cues.synthesize(line)) }
+            started.await()
+            cues.select("another-runner", ReflectionSpeechGateway { byteArrayOf(7) }, clearPrevious = true)
+            response.complete(byteArrayOf(42))
+            pending.join()
+            assertNull(cues.audioFor(line))
+            assertNull(files().read("hosted-test", line))
+        }
+    }
+
     @Test fun unavailableDiskStillAllowsMemoryPlaybackAndConcurrentPrefetchesShareTheAudio() = runBlocking {
         folder.root.resolve("fixed-run-voice").writeText("directory unavailable")
         val requests = mutableListOf<String>()

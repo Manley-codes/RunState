@@ -203,7 +203,9 @@ internal fun RunCompleteScreen(
     selectedEffortRating: Int? = null,
     effortRatingScale: EffortRatingScale? = EffortRatingScale.FOSTER,
     onSelectEffortRating: (Int?) -> Unit = {},
-    completionActionLabel: String? = null
+    completionActionLabel: String? = null,
+    reflectionRetryEnabled: Boolean = true,
+    reflectionRetryError: String? = null
 ) {
     val distance = splitMetric(metrics?.distance ?: "—")
     val pace = splitMetric(metrics?.averagePace ?: "—")
@@ -407,9 +409,10 @@ internal fun RunCompleteScreen(
                     ReflectionPanel(
                         reflection = reflection,
                         onRetry = onRetryReflection,
-                        retryEnabled = actionsEnabled,
+                        retryEnabled = actionsEnabled && reflectionRetryEnabled,
                         isTestData = isTestData,
-                        isDraft = onSaveActivity != null
+                        isDraft = onSaveActivity != null,
+                        retryError = reflectionRetryError
                     )
                     if (reflectionAudioActive) {
                         Text(
@@ -520,7 +523,7 @@ internal fun RunCompleteScreen(
     }
 }
 
-/** A read-only recap of the finalized activity. It neither generates nor replays a reflection. */
+/** Finalized activity facts; a missing reflection can be recovered only by an explicit tap. */
 @Composable
 internal fun RunActivityRecapScreen(
     item: RunHistoryItem?,
@@ -532,7 +535,10 @@ internal fun RunActivityRecapScreen(
     splits: HistorySplitDisplay? = null,
     onRetrySplits: () -> Unit = {},
     loadError: String? = null,
-    actionsEnabled: Boolean = true
+    actionsEnabled: Boolean = true,
+    onRetryReflection: (() -> Unit)? = null,
+    reflectionRetryEnabled: Boolean = true,
+    reflectionRetryError: String? = null
 ) {
     Column(modifier.fillMaxSize().background(CompletionSurfaceTop).testTag(RUN_ACTIVITY_RECAP_TAG)) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -588,8 +594,14 @@ internal fun RunActivityRecapScreen(
                     ReflectionPanel(RunCompleteReflectionDisplay.Ready(exactText), {}, false, item.isTestData)
                 }
                 if (item.reflectionText.isNullOrBlank()) {
-                    Text("Your activity is saved. You can check its reflection in Log History.",
+                    Text(if (item.reflectionStatus == "PENDING") "Preparing your reflection…"
+                        else "Your activity is saved. No reflection is saved yet.",
                         color = CompletionMutedInk, fontSize = 13.sp, lineHeight = 19.sp)
+                    onRetryReflection?.let { retry ->
+                        ReflectionRetryAction(retry,
+                            actionsEnabled && reflectionRetryEnabled,
+                            checking = item.reflectionStatus == "PENDING", error = reflectionRetryError)
+                    }
                 }
                 item.shoeLabel?.let { Text("Shoes · $it", color = CompletionMutedInk,
                     fontSize = 13.sp, lineHeight = 19.sp) }
@@ -874,7 +886,8 @@ private fun ReflectionPanel(
     onRetry: () -> Unit,
     retryEnabled: Boolean,
     isTestData: Boolean,
-    isDraft: Boolean = false
+    isDraft: Boolean = false,
+    retryError: String? = null
 ) {
     Column(
         modifier = Modifier
@@ -940,7 +953,7 @@ private fun ReflectionPanel(
             RunCompleteReflectionDisplay.ConnectionNeeded -> {
                 Text(if (isDraft) "Your run is protected on this phone." else "Your run is saved on this phone.", color = CompletionStrongInk,
                     fontSize = 19.sp, lineHeight = 26.sp, modifier = Modifier.padding(top = 18.dp))
-                Text("Energy and Effort can still be recorded here. Set up reflections on Start, then retry this run in Log History.",
+                Text("Energy and Effort can still be recorded here. Retry when connected. If setup is needed, open reflections in Start settings.",
                     color = CompletionMutedInk, fontSize = 13.sp, lineHeight = 19.sp,
                     modifier = Modifier.padding(top = 6.dp))
             }
@@ -961,18 +974,25 @@ private fun ReflectionPanel(
                     lineHeight = 19.sp,
                     modifier = Modifier.padding(top = 6.dp)
                 )
-                OutlinedButton(
-                    onClick = onRetry,
-                    enabled = retryEnabled,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .padding(top = 14.dp)
-                        .testTag(RUN_COMPLETE_REFLECTION_RETRY_TAG)
-                ) {
-                    Text("Retry reflection")
-                }
             }
         }
+        if (reflection !is RunCompleteReflectionDisplay.Ready) {
+            ReflectionRetryAction(onRetry, retryEnabled,
+                checking = reflection == RunCompleteReflectionDisplay.Preparing, error = retryError)
+        }
+    }
+}
+
+@Composable
+private fun ReflectionRetryAction(onRetry: () -> Unit, enabled: Boolean, checking: Boolean, error: String?) {
+    OutlinedButton(onClick = onRetry, enabled = enabled, shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.padding(top = 14.dp).heightIn(min = 48.dp)
+            .testTag(RUN_COMPLETE_REFLECTION_RETRY_TAG)) {
+        Text(if (checking) "Check again" else "Retry reflection")
+    }
+    error?.let {
+        Text(it, color = CompletionStrongInk, fontSize = 13.sp, lineHeight = 19.sp,
+            modifier = Modifier.padding(top = 6.dp))
     }
 }
 

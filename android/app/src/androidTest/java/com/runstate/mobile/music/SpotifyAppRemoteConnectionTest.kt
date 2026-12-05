@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -315,6 +316,194 @@ class SpotifyAppRemoteConnectionTest {
         assertEquals(0, fake.transportCalls)
     }
 
+    @Test fun droppedForegroundConnectionRecoversWithoutPlaybackOrNewApproval() {
+        val first = FakeRemote()
+        onMain {
+            connection.onForeground()
+            connector.succeed(0, first.remote)
+            first.failPlayer(IllegalStateException("Test dropped transport"))
+            assertEquals(SpotifyRemoteConnectionStatus.ERROR, connection.state.value.status)
+            assertTrue(connection.hasRememberedAuthorization)
+        }
+        awaitAttempts(2)
+        onMain {
+            val recovered = FakeRemote()
+            connector.succeed(1, recovered.remote)
+            assertTrue(connection.livePlayer.value.connected)
+            assertTrue("Recovery must preserve Spotify's reported pause", connection.livePlayer.value.paused)
+            assertEquals(0, first.transportCalls + recovered.transportCalls)
+            assertTrue(connector.attempts.none { it.params.shouldShowAuthView() })
+        }
+    }
+
+    @Test fun failedResumeAfterManualPauseRecoversFreshStateWithoutReplayingResume() {
+        val first = FakeRemote(paused = false)
+        onMain {
+            connection.onForeground()
+            connector.succeed(0, first.remote)
+            connection.togglePlayback()
+            assertEquals(listOf("pause"), first.transportActions)
+            first.reportPaused(true)
+            first.command.deliverResult(ResultUtils.createSuccessfulResult(Empty()))
+            assertTrue(connection.livePlayer.value.paused)
+            connection.togglePlayback()
+            assertEquals(listOf("pause", "resume"), first.transportActions)
+            first.command.deliverError(IllegalStateException("Test lost acknowledgement"))
+            assertFalse(connection.livePlayer.value.connected)
+            assertFalse(connection.livePlayer.value.canTogglePlayback)
+        }
+        awaitAttempts(2)
+        onMain {
+            // Spotify may have accepted Resume before its acknowledgement was lost.
+            val recovered = FakeRemote(paused = false)
+            connector.succeed(1, recovered.remote)
+            assertFalse(connection.livePlayer.value.paused)
+            assertTrue(connection.livePlayer.value.canTogglePlayback)
+            assertEquals(2, first.transportCalls)
+            assertEquals("Reconnecting must never repeat the uncertain Resume", 0, recovered.transportCalls)
+        }
+    }
+
+    @Test fun automaticRecoveryStopsAfterTwoAttemptsUntilAnExplicitRetry() {
+        onMain {
+            connection.onForeground()
+            connector.attempts[0].listener.onFailure(IllegalStateException("First transient failure"))
+        }
+        awaitAttempts(2)
+        onMain { connector.attempts[1].listener.onFailure(IllegalStateException("Second transient failure")) }
+        awaitAttempts(3)
+        onMain { connector.attempts[2].listener.onFailure(IllegalStateException("Third transient failure")) }
+        SystemClock.sleep(3_200L)
+        onMain {
+            assertEquals(3, connector.attempts.size)
+            assertTrue(connection.hasRememberedAuthorization)
+            assertEquals(SpotifyRemoteConnectionStatus.ERROR, connection.state.value.status)
+            connection.connectSilently()
+            assertEquals(4, connector.attempts.size)
+            assertTrue(connector.attempts.none { it.params.shouldShowAuthView() })
+        }
+    }
+
+    @Test fun backgroundCancelsQueuedAutomaticRecovery() {
+        onMain {
+            connection.onForeground()
+            connector.attempts[0].listener.onFailure(IllegalStateException("Test failure"))
+            connection.onBackground()
+        }
+        SystemClock.sleep(1_200L)
+        onMain {
+            assertEquals(1, connector.attempts.size)
+            connection.onForeground()
+            assertEquals(2, connector.attempts.size)
+        }
+    }
+
+    @Test fun explicitDisconnectCancelsQueuedAutomaticRecovery() {
+        onMain {
+            connection.onForeground()
+            connector.attempts[0].listener.onFailure(IllegalStateException("Test failure"))
+            connection.disconnect()
+        }
+        SystemClock.sleep(1_200L)
+        onMain {
+            assertEquals(1, connector.attempts.size)
+            assertFalse(connection.hasRememberedAuthorization)
+        }
+    }
+
+    @Test fun authorizationRejectionAndMissingLoginNeverScheduleRecovery() {
+        onMain {
+            connection.onForeground()
+            connector.attempts[0].listener.onFailure(UserNotAuthorizedException("Revoked", null))
+        }
+        SystemClock.sleep(1_200L)
+        onMain {
+            assertEquals(1, connector.attempts.size)
+            assertFalse(connection.hasRememberedAuthorization)
+            preferences.edit().putString("authorized_client", CLIENT).commit()
+            connection.connectSilently()
+            connector.attempts[1].listener.onFailure(NotLoggedInException("Signed out", null))
+        }
+        SystemClock.sleep(1_200L)
+        onMain {
+            assertEquals(2, connector.attempts.size)
+            assertTrue(connection.hasRememberedAuthorization)
+        }
+    }
+
+    @Test fun automaticRecoveryWaitsForOwnedPassageCleanup() {
+        val first = FakeRemote()
+        lateinit var passage: SongPassageSession
+        onMain {
+            connection.onForeground()
+            connector.succeed(0, first.remote)
+            passage = requireNotNull(connection.newPassageSession())
+            first.failPlayer(IllegalStateException("Test passage connection loss"))
+        }
+        SystemClock.sleep(1_200L)
+        onMain {
+            assertEquals(1, connector.attempts.size)
+            runBlocking { passage.release() }
+        }
+        awaitAttempts(2)
+        onMain {
+            val recovered = FakeRemote()
+            connector.succeed(1, recovered.remote)
+            assertEquals(0, first.transportCalls + recovered.transportCalls)
+            assertTrue(connection.livePlayer.value.paused)
+        }
+    }
+
+    @Test fun unresponsiveReadyHandleRecoversAndLateQueryCannotOverwriteNewPausedState() {
+        val first = FakeRemote(paused = false)
+        lateinit var oldQuery: CallResult<PlayerState>
+        onMain {
+            connection.onForeground()
+            connector.succeed(0, first.remote)
+            first.answerPlayerQueries = false
+            connection.connectSilently()
+            oldQuery = first.playerQueries.last()
+        }
+        awaitAttempts(2)
+        onMain {
+            val recovered = FakeRemote(paused = true)
+            connector.succeed(1, recovered.remote)
+            oldQuery.deliverResult(ResultUtils.createSuccessfulResult(first.player))
+            assertTrue(connection.livePlayer.value.connected)
+            assertTrue(connection.livePlayer.value.paused)
+            assertEquals(0, first.transportCalls + recovered.transportCalls)
+        }
+    }
+
+    @Test fun freshSubscriptionStateKeepsHealthyLinkWhenAQueryDoesNotReturn() {
+        val first = FakeRemote(paused = false)
+        onMain {
+            connection.onForeground()
+            connector.succeed(0, first.remote)
+            first.answerPlayerQueries = false
+            connection.connectSilently()
+            first.reportPaused(true)
+        }
+        SystemClock.sleep(3_200L)
+        onMain {
+            assertEquals(1, connector.attempts.size)
+            assertTrue(connection.livePlayer.value.connected)
+            assertTrue(connection.livePlayer.value.paused)
+            assertEquals(0, first.transportCalls)
+        }
+    }
+
+    private fun awaitAttempts(expected: Int) {
+        val deadline = SystemClock.elapsedRealtime() + 6_000L
+        var count = 0
+        while (SystemClock.elapsedRealtime() < deadline) {
+            onMain { count = connector.attempts.size }
+            if (count >= expected) break
+            SystemClock.sleep(25L)
+        }
+        onMain { assertEquals(expected, connector.attempts.size) }
+    }
+
     private fun onMain(action: () -> Unit) {
         var failure: Throwable? = null
         instrumentation.runOnMainSync { try { action() } catch (caught: Throwable) { failure = caught } }
@@ -351,14 +540,18 @@ class SpotifyAppRemoteConnectionTest {
     }
 
     private class FakeRemote(trackUri: String = "spotify:track:0123456789ABCDEFGHIJKL",
-                             imageId: String = "", cover: Bitmap? = null) {
+                             imageId: String = "", cover: Bitmap? = null, paused: Boolean = true) {
         var transportCalls = 0
+        val transportActions = mutableListOf<String>()
         var imageRequests = 0
-        val command = CallResult<Empty>(Types.RequestId.from(3))
+        var command = CallResult<Empty>(Types.RequestId.from(3))
+        var answerPlayerQueries = true
+        val playerQueries = mutableListOf<CallResult<PlayerState>>()
         private val track = Track(Artist("Test artist", ""), emptyList(), Album("Test album", ""),
             180_000L, "Test song", trackUri, ImageUri(imageId), false, false)
-        private val player = PlayerState(track, true, 0f, 30_000L, PlayerOptions.DEFAULT,
+        var player = PlayerState(track, paused, if (paused) 0f else 1f, 30_000L, PlayerOptions.DEFAULT,
             PlayerRestrictions(true, true, true, true, true, true))
+            private set
         private val client = proxy(RemoteClient::class.java) { name ->
             check(name == "unsubscribe") { "Unexpected SDK client call: $name" }; null
         }
@@ -370,9 +563,16 @@ class SpotifyAppRemoteConnectionTest {
         }
         private val playerApi = proxy(PlayerApi::class.java) { name ->
             when (name) {
-                "getPlayerState" -> completed(player)
+                "getPlayerState" -> CallResult<PlayerState>(Types.RequestId.NONE).also {
+                    playerQueries += it
+                    if (answerPlayerQueries) it.deliverResult(ResultUtils.createSuccessfulResult(player))
+                }
                 "subscribeToPlayerState" -> playerSubscription
-                "skipNext" -> { transportCalls++; command }
+                "skipNext", "pause", "resume" -> {
+                    transportCalls++
+                    transportActions += name
+                    CallResult<Empty>(Types.RequestId.from(3 + transportCalls)).also { command = it }
+                }
                 else -> error("Unexpected playback call: $name")
             }
         }
@@ -389,6 +589,16 @@ class SpotifyAppRemoteConnectionTest {
             completed(requireNotNull(cover))
         }
         val remote = TestSpotifyAppRemote(playerApi, userApi, imagesApi)
+
+        // The pinned SDK dispatches success and failure through separate delivery methods;
+        // deliverResult(error) would invoke the success callback with null player data.
+        fun failPlayer(failure: Throwable) = playerSubscription.deliverError(failure)
+
+        fun reportPaused(paused: Boolean) {
+            player = PlayerState(track, paused, if (paused) 0f else 1f, 30_000L, PlayerOptions.DEFAULT,
+                PlayerRestrictions(true, true, true, true, true, true))
+            playerSubscription.deliverResult(ResultUtils.createSuccessfulResult(player))
+        }
 
         private fun <T> completed(value: T) = CallResult<T>(Types.RequestId.NONE).apply {
             deliverResult(ResultUtils.createSuccessfulResult(value))

@@ -5,6 +5,55 @@ metadata:
   type: project
 ---
 
+## December 4 field repair — Android pause, voice and reflection recovery
+
+Manley's Moto run used an iPhone hotspot. He reported lost Spotify control after manual
+Pause/Resume, slower pace than Strava, phone voice on mile/facts announcements, and no
+reflection or recovery button. Preserve his preferred music pause until Save Activity.
+Post-run image work is parked. He explicitly chose the phone voice only when the original
+ElevenLabs voice cannot be delivered; no silent-only policy or public voice redesign.
+
+Read-only device evidence: installed November 28 owner/debug build, 84 completed activities,
+healthy Room snapshot, no active run. Today's reflection is FAILED with no candidates/text;
+cloud reflections and music sharing remain enabled. Spotify retains a ConnectionTimeout
+category. The server health endpoint is healthy now; available Render logs did not identify
+today's failure cause. Do not claim the hotspot, subscription, budget, or Spotify alone caused it.
+
+The two manual pauses were excluded correctly. A rejected GPS callback observed just before
+the final Pause arrived after Pause committed, incorrectly making otherwise continuous coverage
+PARTIAL. The fix narrowly tolerates proven same-session NOT_RUNNING tail callbacks within one
+second of a saved Pause, without accepting their distance or weakening the existing gap budgets.
+Frozen past runs and recorded distances are unchanged. Strava may use different moving-time
+rules; its actual saved distance/moving/elapsed values are still needed for a fair comparison.
+
+Repair scope:
+- Spotify reconnects silently after durable Resume and bounded foreground connection/query
+  failures; prior authorization is retained, stale callbacks fenced, no playback commands replayed.
+- Original dynamic run voice gets a 20-second preparation window instead of five seconds.
+  Fixed custom phrases reuse successful on-demand cached audio; new pace/facts still require
+  connectivity. Existing owner voice identity remains unchanged; phone fallback remains available.
+- Failed/unavailable writing is visible. Completion, saved recap and History provide explicit
+  Retry/Check again. Pending work is deduplicated without interrupting completion audio; ready
+  text is not regenerated. Missing historical records can recover from saved evidence without
+  importing the currently playing song. Existing server replay protections remain intact.
+- Completion holds its music pause through successful reflection/snippet delivery until durable
+  Save Activity. Manual player changes, navigation, interruption and stale ownership still win;
+  History/demo delivery keeps its existing behavior.
+
+Validation checkpoint: all 1,023 JVM tests and 32 focused emulator checks pass; owner APK and
+instrumentation APK build. Owner build 4 installed in place on Moto with the same certificate.
+Post-install comparison proves every saved table and all five preference files unchanged:
+84 completed activities, integrity OK, no foreign-key violations. Existing source/test files only.
+Private backup/install/test receipts are retained under `docs/local/dec4-run-repair/`.
+One controlled on-phone History retry recovered the December 4 activity from FAILED to READY,
+with its existing Energy choice and saved reflection text. No automatic audio was played.
+The exact original field failure remains unknown; recovery now works through the real connection.
+The post-update silent Spotify probe returned UserNotAuthorizedException, correctly requesting
+renewed authorization rather than replaying commands. One explicit Connect Spotify action in
+Settings completed through the existing account, with no sign-in or new user prompt; the live
+phone label confirms Spotify connected. No run or music playback was started for this check.
+No backend deployment, spending change, public preview publication or historical run rewrite.
+
 ## December 1 Sample reflection wording — deployed and verified
 
 Manley reports restored music creativity but asks to remove repeated “sample distance” from

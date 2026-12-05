@@ -105,6 +105,9 @@ internal class RunReflectionCoordinator(
     private val effortSheetHolds = mutableSetOf<String>()
     // A very fast or unavailable voice engine can finish before Saved creates its row.
     private val finishedReceipts = mutableMapOf<String, Long>()
+    // Keep the first receipt gate if creating its durable reflection row fails. An explicit
+    // retry must not reveal a response while that same saved-facts announcement is still playing.
+    private val pendingReceiptGates = mutableMapOf<String, Boolean>()
     // Completed Room rows intentionally discard the four unused candidates. Keep the server's
     // pairing acknowledgement only for this process's one automatic arrival playback attempt.
     private val completedSongCues = mutableMapOf<String, Pair<String, String>>()
@@ -121,6 +124,7 @@ internal class RunReflectionCoordinator(
      */
     suspend fun onRunDeleted(runId: String) = mutex.withLock {
         finishedReceipts.remove(runId)
+        pendingReceiptGates.remove(runId)
         completedSongCues.remove(runId)
         effortSheetHolds.remove(runId)
         if (activeRunId == runId) {
@@ -161,45 +165,14 @@ internal class RunReflectionCoordinator(
             "A reflection connection cannot be both ready and unavailable."
         }
         activeRunId = runId
+        pendingReceiptGates.putIfAbsent(runId, awaitingReceipt)
         return applicationScope.launch {
             try {
                 initialize()
                 mutex.withLock {
-                    var record = store.find(runId)
-                    if (record == null) {
-                        val run = requireNotNull(runDao.findById(runId))
-                        // Read opted-in metadata only for this first durable evidence snapshot.
-                        // Later observations, retry and History cannot rewrite what was shared.
-                        val music = if (run.state == StoredRunState.COMPLETED &&
-                            run.musicObservationRequested && run.musicReflectionSharingAllowed) {
-                            try { store.musicObservations(runId) }
-                            catch (cancelled: CancellationException) { throw cancelled }
-                            catch (_: Exception) { emptyList() }
-                        } else emptyList()
-                        val weather = try { store.weatherSnapshot(runId)?.takeIf {
-                            it.targetEpochMillis == run.officialStartEpochMillis
-                        } }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { null }
-                        // Same opt-in as the observations, read once for this first durable snapshot.
-                        val loadedAtFinish = if (run.state == StoredRunState.COMPLETED &&
-                            run.musicObservationRequested && run.musicReflectionSharingAllowed) {
-                            try { songLoadedAtFinish() }
-                            catch (cancelled: CancellationException) { throw cancelled }
-                            catch (_: Exception) { null }
-                        } else null
-                        val request = reflectionRequestFromSavedRun(
-                            requestIdSupplier().toString(), run, runDao.transitionsFor(runId), music, weather,
-                            store.songPreparation(runId), store.songPreparations(runId), loadedAtFinish)
-                        val receiptFinishedAt = finishedReceipts[runId]
-                        record = store.ensure(RunReflectionEntity(
-                            runId = runId, requestId = request.requestId,
-                            evidenceJson = gson.toJson(request.evidence),
-                            selectionDeadlineEpochMillis = selectionDeadline(receiptFinishedAt ?: nowMillis()),
-                            selectionWindowStarted = !awaitingReceipt || receiptFinishedAt != null))
-                    }
+                    requireNotNull(ensureSavedRecord(runId))
                     finalizeIfPossible(runId)
-                    record = requireNotNull(store.find(runId))
+                    var record = requireNotNull(store.find(runId))
                     // No configured connection is different from waiting for permission.
                     // Settle it in the same operation that creates the row: a separate
                     // unavailable callback can arrive before the row exists and be lost.
@@ -220,6 +193,45 @@ internal class RunReflectionCoordinator(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { publishFailure(runId) }
         }
+    }
+
+    /** Called under mutex. A missing row is recoverable only while its completed parent exists. */
+    private suspend fun ensureSavedRecord(runId: String): RunReflectionEntity? {
+        store.find(runId)?.let {
+            pendingReceiptGates.remove(runId)
+            return it
+        }
+        val run = runDao.findById(runId)?.takeIf { it.state == StoredRunState.COMPLETED } ?: return null
+        // Read opted-in metadata only for this first durable evidence snapshot.
+        // Later observations, retry and History cannot rewrite what was shared.
+        val music = if (run.musicObservationRequested && run.musicReflectionSharingAllowed) {
+            try { store.musicObservations(runId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { emptyList() }
+        } else emptyList()
+        val weather = try { store.weatherSnapshot(runId)?.takeIf {
+            it.targetEpochMillis == run.officialStartEpochMillis
+        } }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        // Only the live completion owns a finish-time player snapshot. A missing historical
+        // row can use its saved observations, never whatever happens to be playing on Retry.
+        val loadedAtFinish = if (pendingReceiptGates.containsKey(runId) &&
+            run.musicObservationRequested && run.musicReflectionSharingAllowed) {
+            try { songLoadedAtFinish() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        } else null
+        val request = reflectionRequestFromSavedRun(
+            requestIdSupplier().toString(), run, runDao.transitionsFor(runId), music, weather,
+            store.songPreparation(runId), store.songPreparations(runId), loadedAtFinish)
+        val receiptFinishedAt = finishedReceipts[runId]
+        return store.ensure(RunReflectionEntity(
+            runId = runId, requestId = request.requestId,
+            evidenceJson = gson.toJson(request.evidence),
+            selectionDeadlineEpochMillis = selectionDeadline(receiptFinishedAt ?: nowMillis()),
+            selectionWindowStarted = pendingReceiptGates[runId] != true || receiptFinishedAt != null
+        )).also { pendingReceiptGates.remove(runId) }
     }
 
     fun startWhenBridgeReady(runId: String) = applicationScope.launch {
@@ -321,7 +333,7 @@ internal class RunReflectionCoordinator(
         try {
             initialize()
             mutex.withLock {
-                val record = store.find(runId) ?: return@withLock
+                val record = ensureSavedRecord(runId) ?: return@withLock
                 if (!record.selectionWindowStarted) {
                     finishedReceipts[runId]?.let { finishedAt ->
                         store.beginSelectionWindow(runId, selectionDeadline(finishedAt, record))

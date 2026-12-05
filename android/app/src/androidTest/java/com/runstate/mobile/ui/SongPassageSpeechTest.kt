@@ -723,7 +723,7 @@ class SongPassageSpeechTest {
         }
     }
 
-    @Test fun delayedMileVoiceFallsBackOnceAtAcceptedPaceAndReportsOnlyDeliveryMetadata() {
+    @Test fun unavailableMileVoiceFallsBackOnceAfterFullPreparationWindowAndReportsOnlyDeliveryMetadata() {
         composeTestRule.runOnUiThread {
             val platform = ControlledPlatform()
             val deadlines = mutableListOf<Runnable>()
@@ -751,7 +751,7 @@ class SongPassageSpeechTest {
                 platform.ready(true)
                 speaker.speakMileAnnouncement("One mile. Your pace is ten minutes per mile.") { completed++ }
                 assertEquals(1, cloudCalls)
-                assertEquals(5_000L, delays.single())
+                assertEquals(20_000L, delays.single())
                 assertTrue(platform.spoken.isEmpty())
                 val timedOut = deadlines.single()
                 timedOut.run()
@@ -765,6 +765,52 @@ class SongPassageSpeechTest {
                 assertEquals(SpeechDeliverySource.PHONE, diagnostics.last().source)
                 assertTrue(diagnostics.all { it.kind == SpeechDeliveryKind.MILE_ANNOUNCEMENT && it.elapsedMillis >= 0 })
                 assertEquals(SpeechDeliveryStage.FINISHED, diagnostics.last().stage)
+            } finally { speaker.close() }
+        }
+    }
+
+    @Test fun mileVoiceReadyAfterFiveSecondsPlaysTheOriginalAudioWithoutPhoneFallback() {
+        composeTestRule.runOnUiThread {
+            val platform = ControlledPlatform()
+            var now = 0L
+            val deadlines = mutableMapOf<Runnable, Long>()
+            val pendingAudio = CompletableDeferred<ByteArray?>()
+            var cloudCalls = 0
+            var cloudPlays = 0
+            var cloudId: String? = null
+            var cloudDone: ((String) -> Unit)? = null
+            var completed = 0
+            val witnessed = object : ReflectionSpeechPlatform by platform {
+                override fun runVoiceGateway() = com.runstate.mobile.reflection.ReflectionSpeechGateway {
+                    cloudCalls++
+                    pendingAudio.await()
+                }
+                override fun playMileAnnouncementAudio(utteranceId: String, audio: ByteArray,
+                    onDone: (String) -> Unit, onUnavailable: (String) -> Unit, onError: (String) -> Unit): Boolean {
+                    cloudPlays++
+                    cloudId = utteranceId
+                    cloudDone = onDone
+                    return true
+                }
+            }
+            val speaker = AndroidReflectionSpeaker(composeTestRule.activity, witnessed,
+                scheduleTimeout = { task, delay -> deadlines[task] = now + delay },
+                cancelTimeout = { deadlines.remove(it) }, elapsedRealtime = { now })
+            try {
+                platform.ready(true)
+                speaker.speakMileAnnouncement("One mile completed. Average pace, 10 minutes per mile.") { completed++ }
+                val preparationDeadline = deadlines.keys.single()
+                now = 6_000L
+                deadlines.filterValues { it <= now }.keys.toList().forEach { it.run() }
+                assertTrue("The original voice must still be preparing after five seconds.", platform.spoken.isEmpty())
+                assertEquals(0, cloudPlays)
+                pendingAudio.complete(byteArrayOf(1))
+                assertEquals(1, cloudCalls)
+                assertEquals(1, cloudPlays)
+                preparationDeadline.run() // A stale preparation deadline cannot replace accepted audio.
+                assertTrue(platform.spoken.isEmpty())
+                requireNotNull(cloudDone)(requireNotNull(cloudId))
+                assertEquals(1, completed)
             } finally { speaker.close() }
         }
     }

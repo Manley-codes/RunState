@@ -70,7 +70,10 @@ internal class SpotifyAppRemoteConnection internal constructor(
     private var background = true
     private var interactiveConnecting = false
     private var refreshPending = false
+    private var refreshRequest = 0L
     private var lastRefreshAt = 0L
+    private var recoveryAttempts = 0
+    private var pendingRecovery: Runnable? = null
     private val sessions = mutableSetOf<RemotePassageSession>()
     private val manualCommands = SpotifyManualCommandGate()
     private var manualMessage: String? = null
@@ -99,7 +102,7 @@ internal class SpotifyAppRemoteConnection internal constructor(
         background = false
         if (interactiveConnecting || sessions.isNotEmpty() || manualCommands.busy) return null
         if (hasGrant()) {
-            connect(appContext, interactive = false)
+            requestConnection()
             return null
         }
         clearConnection(SpotifyRemoteConnectionStatus.CONNECTING)
@@ -131,7 +134,7 @@ internal class SpotifyAppRemoteConnection internal constructor(
                 clearConnection(SpotifyRemoteConnectionStatus.DISCONNECTED)
                 // Activity results can arrive before ON_START. Remember consent now; let the
                 // real foreground event reconnect rather than claiming the Activity is visible.
-                if (!background) connect(appContext, interactive = false)
+                if (!background) requestConnection()
             }
             AuthorizationResponse.Type.CANCELLED -> authorizationFailed("AuthorizationCancelled")
             AuthorizationResponse.Type.ERROR -> authorizationFailed(spotifyAuthorizationErrorCategory(errorCode))
@@ -145,10 +148,40 @@ internal class SpotifyAppRemoteConnection internal constructor(
         clearConnection(SpotifyRemoteConnectionStatus.NEEDS_AUTH, category)
     }
     fun connectSilently() = onMain {
-        if (!background && hasGrant()) connect(appContext, interactive = false)
+        if (!background && hasGrant()) requestConnection()
     }
-    fun onForeground() = onMain { background = false; if (hasGrant()) connect(appContext, interactive = false) }
+    fun onForeground() = onMain { background = false; if (hasGrant()) requestConnection() }
     fun onBackground() = onMain { background = true; disconnectIfIdle() }
+
+    private fun requestConnection() {
+        cancelRecovery()
+        recoveryAttempts = 0
+        connect(appContext, interactive = false)
+    }
+
+    private fun cancelRecovery() {
+        pendingRecovery?.let(main::removeCallbacks)
+        pendingRecovery = null
+    }
+
+    /** Recover the link only. Never replay a playback command or open Spotify's approval UI. */
+    private fun recoverIfIdle() {
+        if (pendingRecovery != null || background || !hasGrant() || recoveryAttempts >= 2 ||
+            sessions.isNotEmpty() || manualCommands.busy ||
+            state.value.status != SpotifyRemoteConnectionStatus.ERROR ||
+            state.value.failureCategory in setOf("NotLoggedInException", "SpotifyNotInstalledException")) return
+        val attempt = generation
+        val retry = Runnable {
+            pendingRecovery = null
+            if (generation == attempt && !background && hasGrant() &&
+                sessions.isEmpty() && !manualCommands.busy) {
+                recoveryAttempts++
+                connect(appContext, interactive = false)
+            }
+        }
+        pendingRecovery = retry
+        main.postDelayed(retry, if (recoveryAttempts == 0) 1_000L else 3_000L)
+    }
 
     /** Explicit disconnect also removes automatic reconnection permission. */
     fun disconnect() = onMain {
@@ -163,6 +196,7 @@ internal class SpotifyAppRemoteConnection internal constructor(
     }
 
     private fun disconnectIfIdle() {
+        if (background) cancelRecovery()
         // Spotify authorization temporarily backgrounds this Activity. Let that explicit
         // attempt finish and remember its result before releasing the idle connection.
         if (background && sessions.isEmpty() && !manualCommands.busy && !interactiveConnecting)
@@ -172,6 +206,7 @@ internal class SpotifyAppRemoteConnection internal constructor(
 
     private fun clearConnection(status: SpotifyRemoteConnectionStatus, failureCategory: String? = null,
                                 keepArtwork: Boolean = false) {
+        cancelRecovery()
         generation++
         interactiveConnecting = false
         playerSubscription?.cancel(); playerSubscription = null
@@ -194,6 +229,7 @@ internal class SpotifyAppRemoteConnection internal constructor(
         capabilitiesKnown = false
         onDemand = false
         refreshPending = false
+        refreshRequest++
         if (old != null) try { connector.disconnect(old) } catch (_: RuntimeException) { }
         // Core voice must not remain blocked by an SDK command that never calls back.
         // Invalidate only after disconnecting; stale results cannot unlock a future tap.
@@ -204,7 +240,7 @@ internal class SpotifyAppRemoteConnection internal constructor(
 
     private fun connect(context: Context, interactive: Boolean) {
         if (!configured || !interactive && !hasGrant()) return
-        if (remote?.isConnected == true) { refreshPlayer(); return }
+        if (remote?.isConnected == true) { refreshPlayer(force = true); return }
         if (mutableState.value.status == SpotifyRemoteConnectionStatus.CONNECTING) return
         // A retry must not replace a transport while a tap or passage is still settling.
         // Its existing completion/timeout releases ownership; the next explicit retry is safe.
@@ -224,6 +260,7 @@ internal class SpotifyAppRemoteConnection internal constructor(
                 }
                 recordDebugFailure(category)
                 clearConnection(SpotifyRemoteConnectionStatus.ERROR, category)
+                recoverIfIdle()
             }
         }
         main.postDelayed(timeout, 20_000L)
@@ -269,6 +306,7 @@ internal class SpotifyAppRemoteConnection internal constructor(
         recordDebugFailure(category)
         clearConnection(if (auth) SpotifyRemoteConnectionStatus.NEEDS_AUTH else SpotifyRemoteConnectionStatus.ERROR,
             category)
+        recoverIfIdle()
     }
 
     private fun recordDebugFailure(category: String) {
@@ -413,12 +451,12 @@ internal class SpotifyAppRemoteConnection internal constructor(
             }
             return true
         }
-        fun failedCommand() {
+        fun failedCommand(failure: Throwable) {
             if (settleObsolete()) return
             manualCommands.finish(token)
-            manualMessage = "Spotify couldn't change playback. Try again."
-            publishLivePlayer()
-            disconnectIfIdle()
+            // An unacknowledged toggle may already have reached Spotify. Discard its cached
+            // paused flag and reconnect for fresh state; never replay the uncertain command.
+            failed(attempt, failure)
         }
         fun failedObservation(failure: Throwable) {
             if (settleObsolete()) return
@@ -448,14 +486,15 @@ internal class SpotifyAppRemoteConnection internal constructor(
                         }
                     } }.setErrorCallback { failure -> onMain { failedObservation(failure) } }
                 } catch (failure: RuntimeException) { failedObservation(failure) }
-            } }.setErrorCallback { onMain { failedCommand() } }
-        } catch (_: RuntimeException) { failedCommand() }
+            } }.setErrorCallback { failure -> onMain { failedCommand(failure) } }
+        } catch (failure: RuntimeException) { failedCommand(failure) }
         main.postDelayed({
             if (manualCommands.owns(token)) {
                 // Drop the remote and its cached player rather than leave core announcements
-                // disabled indefinitely. No command is replayed or automatically reconnected.
+                // disabled indefinitely. Reconnection only reads state; no command is replayed.
                 recordDebugFailure("PlaybackCommandTimeout")
                 clearConnection(SpotifyRemoteConnectionStatus.ERROR, "PlaybackCommandTimeout")
+                recoverIfIdle()
             }
         }, 5_000L)
     }
@@ -464,22 +503,32 @@ internal class SpotifyAppRemoteConnection internal constructor(
         val now = SystemClock.elapsedRealtime()
         if (refreshPending || !force && now - lastRefreshAt < 250L) return
         val attempt = generation
-        val issued = now
+        val request = ++refreshRequest
         val queriedRevision = playerRevision
         lastRefreshAt = now
         refreshPending = true
         try {
             connected.playerApi.playerState.setResultCallback { next -> onMain {
-                if (generation == attempt && remote === connected && lastRefreshAt == issued) {
+                if (generation == attempt && remote === connected && refreshRequest == request) {
                     refreshPending = false
                     // A reply to an older query must not overwrite a newer subscription event.
                     if (queriedRevision == playerRevision) acceptPlayer(next)
                 }
             } }.setErrorCallback { failure -> onMain {
-                if (generation == attempt && lastRefreshAt == issued) { refreshPending = false; failed(attempt, failure) }
+                if (generation == attempt && refreshRequest == request) { refreshPending = false; failed(attempt, failure) }
             } }
         } catch (failure: RuntimeException) { refreshPending = false; failed(attempt, failure) }
-        main.postDelayed({ if (generation == attempt && lastRefreshAt == issued) refreshPending = false }, 3_000L)
+        main.postDelayed({
+            if (generation == attempt && refreshRequest == request && refreshPending) {
+                refreshPending = false
+                // A newer subscription event already supplied the state this query sought.
+                if (queriedRevision != playerRevision) return@postDelayed
+                // A cached connected handle is insufficient when Spotify stops answering.
+                recordDebugFailure("PlayerStateTimeout")
+                clearConnection(SpotifyRemoteConnectionStatus.ERROR, "PlayerStateTimeout")
+                recoverIfIdle()
+            }
+        }, 3_000L)
     }
 
     /** A lease freezes one transport/connection for the entire passage, including restoration. */
@@ -706,6 +755,7 @@ internal class SpotifyAppRemoteConnection internal constructor(
             sessions -= this@RemotePassageSession
             publishLivePlayer()
             disconnectIfIdle()
+            recoverIfIdle()
         }
     }
 

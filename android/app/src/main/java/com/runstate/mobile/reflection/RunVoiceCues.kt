@@ -58,16 +58,49 @@ internal class RunVoiceCueCache(private val files: FixedRunVoiceFiles?) {
             currentCoroutineContext().ensureActive()
             if (voice !== selected) return@withLock
             if (selected.audio.containsKey(line)) continue
-            val bytes = try { selected.gateway.synthesize(line) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { null }
-            currentCoroutineContext().ensureActive()
-            if (voice !== selected || bytes == null || bytes.isEmpty() || bytes.size > MAX_REFLECTION_AUDIO_BYTES) {
-                return@withLock
-            }
-            selected.audio[line] = bytes
-            files?.write(selected.key, line, bytes) { voice === selected }
+            val bytes = fetch(selected, line) ?: return@withLock
+            remember(selected, line, bytes)
         }
+    }
+
+    /**
+     * An on-demand fixed cue belongs in the same cache as one prepared on Start. Dynamic run
+     * facts remain transient; the selected gateway still decides whether a network request is
+     * allowed. Never wait for unrelated fixed-cue preparation before requesting a mile update.
+     */
+    suspend fun synthesize(text: String): ByteArray? {
+        if (text !in RUN_VOICE_PREPARED_LINES) {
+            val selected = voice ?: return null
+            return fetch(selected, text)
+        }
+        return preparing.withLock {
+            val selected = voice ?: return@withLock null
+            val cached = selected.audio[text] ?: files?.read(selected.key, text)
+            if (voice !== selected) return@withLock null
+            if (cached != null) {
+                selected.audio[text] = cached
+                return@withLock cached
+            }
+            val bytes = fetch(selected, text) ?: return@withLock null
+            remember(selected, text, bytes)
+            bytes.takeIf { voice === selected }
+        }
+    }
+
+    private suspend fun fetch(selected: Voice, text: String): ByteArray? {
+        currentCoroutineContext().ensureActive()
+        if (voice !== selected) return null
+        val bytes = try { selected.gateway.synthesize(text) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        currentCoroutineContext().ensureActive()
+        return bytes?.takeIf { voice === selected && it.isNotEmpty() && it.size <= MAX_REFLECTION_AUDIO_BYTES }
+    }
+
+    private suspend fun remember(selected: Voice, text: String, bytes: ByteArray) {
+        if (voice !== selected) return
+        selected.audio[text] = bytes
+        files?.write(selected.key, text, bytes) { voice === selected }
     }
 
     fun audioFor(text: String): ByteArray? = voice?.audio?.get(text)

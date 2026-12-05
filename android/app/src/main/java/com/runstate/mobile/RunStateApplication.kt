@@ -511,7 +511,7 @@ class RunStateApplication : Application() {
     }
 
     internal val runVoiceGateway = ReflectionSpeechGateway { text ->
-        fetchRunVoice(mutableReflectionConnection.value, text)
+        runVoiceCues.synthesize(text)
     }
 
     internal val runVoiceCues by lazy { RunVoiceCueCache(FixedRunVoiceFiles(cacheDir.resolve("fixed-run-voice"))) }

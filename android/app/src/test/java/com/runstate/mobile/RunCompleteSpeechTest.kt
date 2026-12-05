@@ -27,7 +27,7 @@ class RunCompleteSpeechTest {
     private val runId = "0f6a2c1e-9d43-4b7a-9c21-7b5e8a4d1f30"
     private val otherRunId = "9b3d7a5c-2e41-4f68-8a90-1c2d3e4f5a6b"
 
-    private class CompletionAudioFixture {
+    private class CompletionAudioFixture(holdUntilSave: Boolean = false) {
         var current: SongPassageSnapshot? = SongPassageSnapshot(
             sessionKey = "spotify-session", sourcePackage = "com.spotify.music",
             mediaId = "spotify:track:fictional-original", title = "Fictional original",
@@ -37,6 +37,7 @@ class RunCompleteSpeechTest {
         var pauseRequests = 0
         var releases = 0
         var interruptions = 0
+        var resumes = 0
         var loseDuringRequest = false
         var grantPause = true
         var onLoss: (() -> Unit)? = null
@@ -52,7 +53,78 @@ class RunCompleteSpeechTest {
             },
             releasePause = { releases++ },
             onInterrupted = { interruptions++ },
+            holdMusicUntilSave = holdUntilSave,
+            resumeOriginalOnSave = { resumes++ },
             diagnostic = { event, _ -> events += event })
+    }
+
+    @Test fun successfulCompletionKeepsItsOriginalPauseUntilSaveActivity() {
+        val fixture = CompletionAudioFixture(holdUntilSave = true)
+        assertTrue(fixture.session.begin())
+        fixture.current = fixture.current!!.copy(playback = PassagePlayback.PAUSED)
+        fixture.session.deliveryFinished()
+        fixture.session.deliveryFinished()
+        assertEquals(0, fixture.releases)
+        assertEquals(0, fixture.resumes)
+        assertTrue(fixture.session.canContinue)
+        fixture.session.saveActivity()
+        fixture.session.saveActivity()
+        assertEquals(1, fixture.releases)
+        assertEquals("A voice-only pause returns through focus, without another play command", 0, fixture.resumes)
+    }
+
+    @Test fun completedPassageRestoresPausedAndSaveAloneResumesTheUnchangedOriginal() {
+        val fixture = CompletionAudioFixture(holdUntilSave = true)
+        assertTrue(fixture.session.begin())
+        val oldLoss = requireNotNull(fixture.onLoss)
+        fixture.current = fixture.current!!.copy(playback = PassagePlayback.PAUSED)
+        assertFalse("The passage must restore paused until Save", fixture.session.resumePausedOriginal())
+        fixture.session.releaseForPassage()
+        fixture.session.deliveryFinished()
+        oldLoss() // Old focus belongs to the passage handoff, not the new pause after it.
+        assertEquals(2, fixture.pauseRequests)
+        assertEquals(1, fixture.releases)
+        assertEquals(0, fixture.resumes)
+        assertEquals(0, fixture.interruptions)
+        fixture.session.saveActivity()
+        fixture.session.saveActivity()
+        assertEquals(2, fixture.releases)
+        assertEquals(1, fixture.resumes)
+    }
+
+    @Test fun saveNeverResumesAfterManualPlaybackChangesCancellationOrUnavailableFocus() {
+        for (change in listOf("track", "seek", "playing", "pause loss", "cancel", "focus refusal")) {
+            val fixture = CompletionAudioFixture(holdUntilSave = true)
+            assertTrue(fixture.session.begin())
+            fixture.current = fixture.current!!.copy(playback = PassagePlayback.PAUSED)
+            fixture.session.releaseForPassage()
+            if (change == "focus refusal") fixture.grantPause = false
+            fixture.session.deliveryFinished()
+            when (change) {
+                "track" -> fixture.current = fixture.current!!.copy(mediaId = "spotify:track:changed")
+                "seek" -> fixture.current = fixture.current!!.copy(positionMillis = 50_000L)
+                "playing" -> fixture.current = fixture.current!!.copy(playback = PassagePlayback.PLAYING)
+                "pause loss" -> fixture.onLoss!!.invoke()
+                "cancel" -> fixture.session.cancel()
+            }
+            fixture.session.saveActivity()
+            assertEquals(change, 0, fixture.resumes)
+        }
+    }
+
+    @Test fun changedOrOriginallyPausedSongIsNotSeizedAfterAPassage() {
+        for (originallyPaused in listOf(false, true)) {
+            val fixture = CompletionAudioFixture(holdUntilSave = true)
+            if (originallyPaused) fixture.current = fixture.current!!.copy(playback = PassagePlayback.PAUSED)
+            assertTrue(fixture.session.begin())
+            fixture.session.releaseForPassage()
+            fixture.current = fixture.current!!.copy(playback = PassagePlayback.PAUSED,
+                mediaId = if (originallyPaused) fixture.current!!.mediaId else "spotify:track:changed")
+            fixture.session.deliveryFinished()
+            fixture.session.saveActivity()
+            assertEquals(1, fixture.pauseRequests)
+            assertEquals(0, fixture.resumes)
+        }
     }
 
     @Test fun completionPauseIsSharedAcrossFactsIdleGapAndReflection() {

@@ -561,6 +561,21 @@ class SpotifySongPassageTest {
         assertEquals(60_000L, session.snapshot().positionMillis)
     }
 
+    @Test fun completionRestoresPausedEvenWhenAdmissionStillReportsPlaying() = runBlocking {
+        for (switchTrack in listOf(false, true)) {
+            val clock = Clock()
+            val session = Session(clock).apply { if (switchTrack) enableTrackSelection() }
+            val passage = (if (switchTrack) selectedRequest else request).copy(
+                keepOriginalPaused = true, resumePausedOriginal = true)
+            val result = SpotifySongPassageController(session, clock).play(passage)
+            assertEquals(SongPassageResult(SongPassageStatus.FINISHED, true), result)
+            assertEquals(PassagePlayback.PAUSED, session.snapshot().playback)
+            assertEquals(60_000L, session.snapshot().positionMillis)
+            assertEquals("Only the selected passage should play", 1, session.commands.count { it == "play" })
+            if (switchTrack) assertEquals(originalUri, session.snapshot().mediaId)
+        }
+    }
+
     @Test fun songPausedOnlyForTheReflectionResumesAfterThePassage() = runBlocking {
         val clock = Clock()
         val session = Session(clock).apply {

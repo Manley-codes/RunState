@@ -144,8 +144,10 @@ internal const val RUN_HISTORY_ENERGY_SHEET_TAG = "runHistoryEnergySheet"
 internal const val RUN_HISTORY_ENERGY_CHOICE_TAG_PREFIX = "runHistoryEnergyChoice:"
 // Survives one speaker being disposed/replaced while its cancelled foreign-player load cleans up.
 private val spotifyPassageMutex = Mutex()
-// The new run voice gets this long to arrive; then the phone voice says the same line on time.
-private const val RUN_VOICE_WAIT_MILLIS = 5_000L
+// Dynamic facts get the speech transport's full bounded preparation window. A five-second
+// cutoff discarded slower original-voice responses before their request deadline.
+// Timed countdown cues remain cache-only and never enter this wait.
+private const val RUN_VOICE_WAIT_MILLIS = 20_000L
 // Run-voice audio plays at the same level the phone voice uses for the saved facts.
 private const val RUN_VOICE_VOLUME = 0.8f
 private const val COMPLETION_FACTS_PLAYBACK_SPEED = 0.90f
@@ -192,16 +194,20 @@ internal class CompletionAudioSession(
     private val requestPause: (() -> Unit) -> Boolean,
     private val releasePause: () -> Unit,
     private val onInterrupted: () -> Unit,
+    val holdMusicUntilSave: Boolean = false,
+    private val resumeOriginalOnSave: () -> Unit = {},
     private val diagnostic: (Event, Long) -> Unit = { _, _ -> }
 ) {
     enum class Event { PAUSE_HELD, RECEIPT_REQUESTED, RECEIPT_FINISHED, ENERGY_CHOSEN,
         TEXT_READY, VOICE_READY, REFLECTION_STARTED, PASSAGE_LOADING, FOCUS_TO_PASSAGE, PAUSE_REHELD,
-        FOCUS_LOST, PASSAGE_READY, FINISHED, CANCELLED }
+        FOCUS_LOST, PASSAGE_READY, WAITING_FOR_SAVE, FINISHED, CANCELLED }
     private enum class Phase { NEW, HOLDING, PASSAGE, PASSAGE_HOLD, FINISHED, CANCELLED }
     private var phase = Phase.NEW
     private var held = false
+    private var pauseEpoch = 0L
     private var handoffLossSeen = false
     private var original: SongPassageSnapshot? = null
+    private var resumeAfterSave = false
     private val voices = mutableMapOf<Any, Pair<String, (String) -> Unit>>()
     private val createdAtNanos = System.nanoTime()
     private val notedEvents = mutableSetOf<Event>()
@@ -218,7 +224,8 @@ internal class CompletionAudioSession(
         original = try { snapshot() } catch (_: RuntimeException) { null }
         phase = Phase.HOLDING
         held = true // Also owns cleanup if the driver synchronously reports loss/denial.
-        val granted = try { requestPause { onPauseLost() } } catch (_: RuntimeException) { false }
+        val epoch = ++pauseEpoch
+        val granted = try { requestPause { if (pauseEpoch == epoch) onPauseLost() } } catch (_: RuntimeException) { false }
         if (phase != Phase.HOLDING) {
             return false
         }
@@ -258,6 +265,7 @@ internal class CompletionAudioSession(
     fun releaseVoice(owner: Any) { voices.remove(owner) }
 
     fun resumePausedOriginal(admitted: SongPassageSnapshot? = null): Boolean {
+        if (holdMusicUntilSave) return false
         val before = original ?: return false
         val now = try { snapshot() } catch (_: RuntimeException) { null } ?: return false
         val sameAdmitted = admitted == null ||
@@ -295,7 +303,8 @@ internal class CompletionAudioSession(
     fun reholdAfterPassageLoad() {
         if (phase != Phase.PASSAGE || !held || !handoffLossSeen) return
         phase = Phase.PASSAGE_HOLD
-        val granted = try { requestPause { onPauseLost() } } catch (_: RuntimeException) { false }
+        val epoch = pauseEpoch
+        val granted = try { requestPause { if (pauseEpoch == epoch) onPauseLost() } } catch (_: RuntimeException) { false }
         if (phase != Phase.PASSAGE_HOLD) return
         if (granted) note(Event.PAUSE_REHELD) else {
             phase = Phase.CANCELLED
@@ -311,6 +320,54 @@ internal class CompletionAudioSession(
         note(Event.PASSAGE_READY)
         voices.clear()
         releaseHold()
+    }
+
+    /** Completion keeps its pause after speaking; History and demos retain immediate release. */
+    fun deliveryFinished() {
+        if (!holdMusicUntilSave) { finish(); return }
+        if (phase == Phase.HOLDING && held) {
+            voices.clear()
+            note(Event.WAITING_FOR_SAVE)
+            return
+        }
+        if (phase != Phase.PASSAGE && phase != Phase.PASSAGE_HOLD) return
+        // A passage restores the original recording paused. Take focus back only after
+        // that exact restoration; never pause a different song the runner selected.
+        if (!unchangedPausedOriginal()) { finish(); return }
+        phase = Phase.HOLDING
+        if (!held) pauseEpoch++
+        held = true
+        val epoch = pauseEpoch
+        val granted = try { requestPause { if (pauseEpoch == epoch) onPauseLost() } } catch (_: RuntimeException) { false }
+        if (phase != Phase.HOLDING) return
+        if (!granted) {
+            cancel()
+            onInterrupted()
+            return
+        }
+        resumeAfterSave = true
+        note(Event.WAITING_FOR_SAVE)
+    }
+
+    /** Only a successful durable Save earns return of an unchanged, originally playing song. */
+    fun saveActivity() {
+        val resume = holdMusicUntilSave && resumeAfterSave && phase == Phase.HOLDING && unchangedPausedOriginal()
+        finish()
+        // Focus release may already have resumed Spotify. Recheck before an explicit play,
+        // and let a manual seek, song switch, missing permission or prior pause win.
+        if (resume && unchangedPausedOriginal()) {
+            try { resumeOriginalOnSave() } catch (_: RuntimeException) { }
+        }
+    }
+
+    private fun unchangedPausedOriginal(): Boolean {
+        val before = original ?: return false
+        val now = try { snapshot() } catch (_: RuntimeException) { null } ?: return false
+        return before.playback == PassagePlayback.PLAYING && now.playback == PassagePlayback.PAUSED &&
+            now.canPlay && before.sessionKey == now.sessionKey && before.sourcePackage == now.sourcePackage &&
+            before.mediaId == now.mediaId && before.title == now.title && before.artist == now.artist &&
+            sameSpotifyRecordingDuration(before.durationMillis, now.durationMillis, now.mediaId) &&
+            kotlin.math.abs(before.positionMillis - now.positionMillis) <= 2_000L
     }
 
     fun finish() {
@@ -334,6 +391,7 @@ internal class CompletionAudioSession(
     private fun releaseHold() {
         if (!held) return
         held = false
+        pauseEpoch++
         try { releasePause() } catch (_: RuntimeException) { }
     }
 }
@@ -683,7 +741,8 @@ internal class AndroidReflectionSpeaker(
         if (prepared == null && gateway == null) useLocalVoice(next) else {
             adoptedReflection = prepared
             next.phase = SpeechPhase.PREPARING_CLOUD
-            // A run line waits only briefly for the new voice; the reflection keeps its longer wait.
+            // Preserve the original run voice through its bounded request window; reflection
+            // preparation keeps its own deadline. Stop/pause still cancels either immediately.
             armTimeout(next.id, if (purpose == SpeechPurpose.RECEIPT) RUN_VOICE_WAIT_MILLIS else 25_000L)
             preparation = voiceScope.launch {
                 val audio = if (prepared != null) {
@@ -1003,15 +1062,17 @@ internal class AndroidReflectionSpeaker(
 }
 
 /** Native focus is acquired lazily by a real speaker, never by an injected silent test speaker. */
-internal fun completionAudioSessionFor(context: Context, onInterrupted: () -> Unit): CompletionAudioSession {
+internal fun completionAudioSessionFor(context: Context, holdMusicUntilSave: Boolean = false,
+    onInterrupted: () -> Unit): CompletionAudioSession {
     val appContext = context.applicationContext
     val manager = appContext.getSystemService(AudioManager::class.java)
     val handler = Handler(Looper.getMainLooper())
     var ownedFocus: AudioFocusRequest? = null
     val spotifyConnection = SpotifyAppRemoteConnection.get(appContext)
     val musicControlsOwner = Any()
+    val originalPlayer = AndroidSpotifyPassageSession(appContext)
     return CompletionAudioSession(
-        snapshot = { AndroidSpotifyPassageSession(appContext).snapshot() },
+        snapshot = originalPlayer::snapshot,
         requestPause = request@{ lost ->
             if (!spotifyConnection.tryAcquireAudioOwnership(musicControlsOwner)) return@request false
             // Taking the pause back asks again with the same request, so the system keeps one entry.
@@ -1036,6 +1097,8 @@ internal fun completionAudioSessionFor(context: Context, onInterrupted: () -> Un
             Unit
         },
         onInterrupted = onInterrupted,
+        holdMusicUntilSave = holdMusicUntilSave,
+        resumeOriginalOnSave = originalPlayer::play,
         diagnostic = { event, elapsedMillis ->
             // Timing only: never song titles, run facts, Energy values, text or credentials.
             if (com.runstate.mobile.BuildConfig.DEBUG) android.util.Log.d(
@@ -1510,7 +1573,8 @@ internal class AndroidReflectionSpeechPlatform(
                         // Recheck after every queued/SDK wait, against the track being admitted.
                         val resumeOriginal = completionAudio?.resumePausedOriginal(session.snapshot())
                             ?: (passage.resumePausedOriginal || resumeMusicAfter == utteranceId)
-                        val passageToPlay = passage.copy(resumePausedOriginal = resumeOriginal)
+                        val passageToPlay = passage.copy(resumePausedOriginal = resumeOriginal,
+                            keepOriginalPaused = passage.keepOriginalPaused || completionAudio?.holdMusicUntilSave == true)
                         controller.play(passageToPlay)
                     }
                     finally {
@@ -2625,7 +2689,7 @@ private fun HistoryRow(
                         modifier = Modifier.padding(top = 18.dp)
                     )
                 }
-                if (item.reflectionStatus == "FAILED") {
+                if (item.reflectionText.isNullOrBlank() && item.reflectionStatus in listOf(null, "FAILED", "PENDING")) {
                     OutlinedButton(
                         onClick = onRetryReflection,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = rowInk),
@@ -2635,7 +2699,7 @@ private fun HistoryRow(
                             .heightIn(min = 48.dp)
                             .testTag(RUN_HISTORY_RETRY_TAG_PREFIX + item.runId)
                     ) {
-                        Text("Retry reflection")
+                        Text(if (item.reflectionStatus == "PENDING") "Check again" else "Retry reflection")
                     }
                 }
             }

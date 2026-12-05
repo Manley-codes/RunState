@@ -802,6 +802,117 @@ class RunReflectionCoordinatorTest {
         )
     }
 
+    @Test fun retryCreatesMissingReflectionAfterStorageFailureWithoutReleasingItsReceiptGate() = runBlocking {
+        val dao = completedDao()
+        val backing = MemoryReflectionStore()
+        var failCreation = true
+        val store = object : ReflectionStore by backing {
+            override suspend fun ensure(record: RunReflectionEntity): RunReflectionEntity {
+                if (failCreation) { failCreation = false; error("Temporary reflection-row write failure") }
+                return backing.ensure(record)
+            }
+        }
+        var calls = 0
+        val coordinator = RunReflectionCoordinator(dao, store,
+            ReflectionGateway { calls++; candidates() }, scope(), nowMillis = { 100L })
+
+        coordinator.onSavedVisible(RUN_ID, awaitingReceipt = true).join()
+        assertEquals(RunReflectionState.Failed(RUN_ID), coordinator.state.value)
+        assertTrue(backing.rows.isEmpty())
+        assertEquals(0, calls)
+
+        coordinator.retry(RUN_ID).join()
+        coordinator.saveEnergy(RUN_ID, ReflectionBranch.SPENT)
+        repeat(2) { coordinator.retry(RUN_ID).join() }
+        val prepared = backing.rows.getValue(RUN_ID)
+        assertEquals(ReflectionStatus.PENDING, prepared.status)
+        assertFalse(prepared.selectionWindowStarted)
+        assertNotNull(prepared.candidatesJson)
+        assertEquals(RunReflectionState.Preparing(RUN_ID, ReflectionBranch.SPENT), coordinator.state.value)
+        assertEquals(1, calls)
+        assertEquals(1, backing.creations)
+        assertEquals(1, dao.countRuns())
+
+        coordinator.finishReceipt(RUN_ID).join()
+        val ready = backing.rows.getValue(RUN_ID)
+        assertEquals(RunReflectionState.Ready(RUN_ID, SPENT_TEXT, ReflectionBranch.SPENT), coordinator.state.value)
+        coordinator.retry(RUN_ID).join()
+        assertEquals(ready, backing.rows.getValue(RUN_ID))
+        assertEquals(1, calls)
+    }
+
+    @Test fun missingReflectionRetryKeepsTheOriginalReceiptCompletionTime() = runBlocking {
+        val backing = MemoryReflectionStore()
+        var failCreation = true
+        val store = object : ReflectionStore by backing {
+            override suspend fun ensure(record: RunReflectionEntity): RunReflectionEntity {
+                if (failCreation) { failCreation = false; error("Temporary reflection-row write failure") }
+                return backing.ensure(record)
+            }
+        }
+        var now = 100L
+        var calls = 0
+        val coordinator = RunReflectionCoordinator(completedDao(), store,
+            ReflectionGateway { calls++; candidates() }, scope(), quietWindowMillis = 6_000L,
+            nowMillis = { now }, quietDelay = { CompletableDeferred<Unit>().await() })
+        coordinator.onSavedVisible(RUN_ID, awaitingReceipt = true).join()
+        now = 2_000L
+        coordinator.finishReceipt(RUN_ID).join()
+        now = 9_000L
+
+        coordinator.retry(RUN_ID).join()
+
+        assertEquals(8_000L, backing.rows.getValue(RUN_ID).selectionDeadlineEpochMillis)
+        assertEquals(RunReflectionState.Ready(RUN_ID, NO_SELECTION_TEXT), coordinator.state.value)
+        assertEquals(1, calls)
+    }
+
+    @Test fun retryOfPendingRequestJoinsExistingWorkAndNeverRegeneratesTheReadyAnswer() = runBlocking {
+        val dao = completedDao()
+        dao.finalizeActivity(RUN_ID)
+        val store = MemoryReflectionStore()
+        val response = CompletableDeferred<ReflectionCandidates>()
+        var calls = 0
+        var requestIds = 0
+        val coordinator = RunReflectionCoordinator(dao, store,
+            ReflectionGateway { calls++; response.await() }, scope(),
+            requestIdSupplier = { requestIds++; UUID.fromString(FIRST_REQUEST_ID) }, nowMillis = { 100L })
+        coordinator.onSavedVisible(RUN_ID, bridgeReady = false).join()
+        assertEquals(0, calls)
+
+        coordinator.retry(RUN_ID).join()
+        repeat(3) { coordinator.retry(RUN_ID).join() }
+        assertEquals(1, calls)
+        assertEquals(1, requestIds)
+        assertEquals(ReflectionStatus.PENDING, store.rows.getValue(RUN_ID).status)
+        response.complete(candidates())
+        val ready = store.rows.getValue(RUN_ID)
+        repeat(2) { coordinator.retry(RUN_ID).join() }
+        assertEquals(ReflectionStatus.READY, ready.status)
+        assertEquals(ready, store.rows.getValue(RUN_ID))
+        assertEquals(1, calls)
+        assertEquals(1, requestIds)
+    }
+
+    @Test fun retryDoesNotCreateReflectionForMissingOrUnfinishedParent() = runBlocking {
+        val dao = ReadingRunDao().apply {
+            inserted += RunEntity(runId = RUN_ID, state = StoredRunState.RUNNING,
+                officialStartEpochMillis = START, startTimezoneId = "America/Chicago",
+                lastCheckpointEpochMillis = START)
+        }
+        val store = MemoryReflectionStore()
+        var calls = 0
+        val coordinator = RunReflectionCoordinator(dao, store,
+            ReflectionGateway { calls++; candidates() }, scope())
+
+        coordinator.retry(RUN_ID).join()
+        coordinator.retry(SECOND_RUN_ID).join()
+
+        assertTrue(store.rows.isEmpty())
+        assertEquals(0, calls)
+        assertEquals(RunReflectionState.Idle, coordinator.state.value)
+    }
+
     @Test fun retryUsesNewRequestIdAndOriginalSavedEvidenceWithoutAddingRun() {
         val dao = completedDao()
         val store = MemoryReflectionStore()
@@ -1410,6 +1521,40 @@ class RunReflectionCoordinatorTest {
             scope(), nowMillis = { 100L }, songLoadedAtFinish = { reads++; null })
         coordinator.onSavedVisible(RUN_ID)
         assertEquals(0, reads)
+    }
+
+    @Test fun missingHistoricalReflectionRetryNeverReadsTheCurrentSpotifySong() = runBlocking {
+        val dao = completedDao().apply {
+            inserted[0] = inserted[0].copy(musicObservationRequested = true,
+                musicReflectionSharingAllowed = true, songSnippetLookupAllowed = true)
+        }
+        val savedUri = "spotify:track:" + "a".repeat(22)
+        val store = MemoryReflectionStore().apply {
+            observedMusic = qualifiedMusic(listOf(sampleMusicObservation().copy(
+                title = "Saved run song", artist = "Saved run artist", spotifyTrackUri = savedUri,
+                albumName = "Saved album", trackDurationMillis = 180_000L)))
+        }
+        val unrelatedCurrentSong = SongPassageSnapshot(sessionKey = "today", sourcePackage = "com.spotify.music",
+            mediaId = "spotify:track:" + "b".repeat(22), title = "Unrelated current song", artist = "Current artist",
+            durationMillis = 210_000L, positionMillis = 25_000L, playback = PassagePlayback.PLAYING,
+            canPause = true, canPlay = true, canSeek = true)
+        var currentSongReads = 0
+        var calls = 0
+        val coordinator = RunReflectionCoordinator(dao, store,
+            ReflectionGateway { calls++; candidates() }, scope(), quietWindowMillis = 0L, nowMillis = { 100L },
+            songLoadedAtFinish = { currentSongReads++; unrelatedCurrentSong })
+
+        // History can recover a missing reflection without first opening live Completion.
+        coordinator.retry(RUN_ID).join()
+
+        assertEquals(0, currentSongReads)
+        assertEquals(1, calls)
+        assertEquals(1, store.creations)
+        val evidence = gson.fromJson(store.rows.getValue(RUN_ID).evidenceJson, CompletedRunEvidence::class.java)
+        val savedSong = evidence.songCandidates!!.single()
+        assertEquals("Saved run song", savedSong.musicContext.trackTitle)
+        assertFalse(savedSong.loadedAtFinish)
+        assertFalse(store.rows.getValue(RUN_ID).evidenceJson.contains("Unrelated current song"))
     }
 
     @Test fun sourcedSnippetKeepsItsObservedRecordingAndTimingButDoesNotReplayAfterReopening() {

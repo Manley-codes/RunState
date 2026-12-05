@@ -297,6 +297,97 @@ class GpsCoverageEvaluatorTest {
     }
 
     @Test
+    fun `fix observed eighty milliseconds before Pause but stored afterward stays unmeasured tail`() {
+        // December 4 field shape: source clock is about one second ahead of the phone,
+        // while monotonic evidence places the rejected callback just before final Pause.
+        val points = insertRejected(route(1_000L..59_000L), 59, 60_000L, "NOT_RUNNING")
+            .map { it.copy(observedAtEpochMillis = it.observedAtEpochMillis + 1_097L) }
+        val run = paused(60_080L)
+        val transitions = listOf(pause(60_080L))
+        assertEquals(TelemetryCoverage.COMPLETE, assess(
+            run = run, transitions = transitions, points = points, nowOffset = 70_000L))
+        assertEquals(116.0, points[58].cumulativeDistanceMeters!!, 0.0)
+        assertEquals(null, points.last().segmentDistanceMeters)
+        assertEquals(null, points.last().cumulativeDistanceMeters)
+
+        // The fix applies to future assessments, never to a previously frozen verdict.
+        assertEquals(TelemetryCoverage.PARTIAL, assess(
+            run = run.copy(state = StoredRunState.COMPLETED, finishEpochMillis = EPOCH + 70_000L,
+                finalDistanceMeters = 116.0, metricSource = MetricSource.GPS,
+                telemetryCoverage = TelemetryCoverage.PARTIAL, displayDistanceUnit = DistanceUnit.MILES),
+            transitions = transitions, points = points))
+    }
+
+    @Test
+    fun `late pause callback does not obstruct a separately anchored resumed interval`() {
+        val points = insertRejected(route(1_000L..59_000L, 91_000L..149_000L),
+            59, 59_920L, "NOT_RUNNING")
+        assertEquals(TelemetryCoverage.COMPLETE, assess(
+            run = paused(150_000L), transitions = listOf(pause(), resume(90_000L, 2), pause(150_000L, 3)),
+            points = points, nowOffset = 160_000L))
+        assertEquals(232.0, points.last().cumulativeDistanceMeters!!, 0.0)
+    }
+
+    @Test
+    fun `pause callback exception requires saved boundary timing and ownership`() {
+        val points = insertRejected(route(1_000L..59_000L), 59, 59_920L, "NOT_RUNNING")
+        val rejected = points.last()
+        val invalid = listOf(
+            rejected.copy(observedAtEpochMillis = rejected.observedAtEpochMillis + 1_001L),
+            rejected.copy(elapsedRealtimeNanos = null),
+            rejected.copy(runId = OTHER_RUN),
+            rejected.copy(sequenceNumber = rejected.sequenceNumber + 1)
+        )
+        invalid.forEach { point ->
+            assertEquals(TelemetryCoverage.PARTIAL, assess(points = points.dropLast(1) + point))
+        }
+        assertEquals(TelemetryCoverage.PARTIAL, assess(
+            run = running(), transitions = emptyList(), points = points, nowOffset = 60_000L))
+        assertEquals(TelemetryCoverage.PARTIAL, assess(points = points,
+            transitions = listOf(pause().copy(timingSessionId = OTHER_SESSION))))
+        assertEquals(TelemetryCoverage.PARTIAL, assess(points = points,
+            transitions = listOf(pause().copy(elapsedRealtimeMillis = null, timingSessionId = null))))
+    }
+
+    @Test
+    fun `pause callback allowance is one source second and never excuses an interior rejection`() {
+        val beforeBoundary = route(1_000L..58_000L)
+        assertEquals(TelemetryCoverage.COMPLETE, assess(points = insertRejected(
+            beforeBoundary, beforeBoundary.size, 59_000L, "NOT_RUNNING")))
+        assertEquals(TelemetryCoverage.PARTIAL, assess(points = insertRejected(
+            beforeBoundary, beforeBoundary.size, 58_999L, "NOT_RUNNING")))
+        // Even inside the one-second window, a later accepted point makes this an interior hole.
+        val earlier = route(1_000L..59_000L)
+        val continued = earlier + earlier.last().copy(sequenceNumber = 60,
+            observationKey = "continued-before-pause", observedAtEpochMillis = EPOCH + 59_950L,
+            elapsedRealtimeNanos = (MONO + 59_950L) * 1_000_000L,
+            segmentDistanceMeters = 2.0, cumulativeDistanceMeters = 118.0)
+        assertEquals(TelemetryCoverage.COMPLETE, assess(points = continued))
+        assertEquals(TelemetryCoverage.PARTIAL, assess(points = insertRejected(
+            continued, 59, 59_920L, "NOT_RUNNING")))
+        listOf("BEFORE_CHECKPOINT", "CROSSES_CHECKPOINT", GpsSampleStatus.REJECTED_NOT_RUNNING.name)
+            .forEach { reason ->
+                assertEquals(reason, TelemetryCoverage.PARTIAL, assess(points = insertRejected(
+                    route(1_000L..59_000L), 59, 59_920L, reason)))
+            }
+    }
+
+    @Test
+    fun `rejected pause tail cannot supply missing coverage or close an unrecovered gap`() {
+        // The rejected point cannot move the last usable fix forward to shrink the tail.
+        assertEquals(TelemetryCoverage.PARTIAL, assess(points = insertRejected(
+            route(1_000L..57_000L), 57, 59_920L, "NOT_RUNNING")))
+        assertEquals(TelemetryCoverage.PARTIAL, assess(
+            run = paused(400_000L), transitions = listOf(pause(400_000L)),
+            points = insertRejected(route(1_000L..384_000L), 384, 399_920L, "NOT_RUNNING"),
+            nowOffset = 410_000L))
+        val unrecovered = recoveringRoute(1_000L..59_000L,
+            mapOf(59_000L to GpsSampleStatus.REJECTED_IMPLAUSIBLE_JUMP))
+        assertEquals(TelemetryCoverage.PARTIAL, assess(points = insertRejected(
+            unrecovered, unrecovered.size, 59_920L, "NOT_RUNNING")))
+    }
+
+    @Test
     fun `one uncovered resumed interval prevents full run certification`() {
         assertEquals(TelemetryCoverage.PARTIAL, assess(
             run = paused(150_000L),

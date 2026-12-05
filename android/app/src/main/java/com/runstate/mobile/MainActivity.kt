@@ -732,7 +732,7 @@ internal fun RunJourneyRoot(
     val gpsPreview by previewController
     val context = LocalContext.current
     val completionAudioSession = remember(context, completedRunId, completionAudioAttempt) {
-        completionAudioSessionFor(context) {
+        completionAudioSessionFor(context, holdMusicUntilSave = true) {
             completionSpeechEligibleRunId = null
             stopCompletionAudio?.invoke()
         }
@@ -829,26 +829,14 @@ internal fun RunJourneyRoot(
         voiceForeground && activeRunId == null &&
         (model.state == RunUiState.ReadyToStart || model.state == RunUiState.Countdown)
     val mayFetchFixedVoice = cloudEnabled && (localReflections || accessInfo?.tier == ReflectionTier.OWNER)
-    LaunchedEffect(prepareRunVoice, runVoiceCues, reflectionConnection, mayFetchFixedVoice) {
-        val cues = runVoiceCues ?: return@LaunchedEffect
-        repeat(12) {
-            if (!prepareRunVoice || cues.hasAll(RUN_VOICE_PREPARED_LINES)) return@LaunchedEffect
-            cues.prefetch(fetchMissing = mayFetchFixedVoice)
-            if (!mayFetchFixedVoice) return@LaunchedEffect
-            delay(15_000L)
-        }
-    }
     // Keep one rehearsed phone voice awake while Start is visible. The sleeping speech engine
     // otherwise delayed "Starting in ten" by about 3.2 seconds after the tap (October 24 log).
     // The countdown takes this voice at the tap, so it is kept, never closed, while counting.
     val startVoiceVisible = !musicReflectionDemoVisible && voiceForeground && activeRunId == null && !historyVisible &&
         recapRunId == null && model.state == RunUiState.ReadyToStart
     val countdownTakingVoice = voiceForeground && model.state == RunUiState.Countdown
-    LaunchedEffect(startVoiceVisible, countdownTakingVoice, preparedCountdownVoice) {
-        val prepared = preparedCountdownVoice ?: return@LaunchedEffect
-        if (startVoiceVisible) prepared.prepare() else if (!countdownTakingVoice) prepared.release()
-    }
-    DisposableEffect(preparedCountdownVoice) { onDispose { preparedCountdownVoice?.release() } }
+    RunVoicePreparationEffects(prepareRunVoice, runVoiceCues, reflectionConnection, mayFetchFixedVoice,
+        startVoiceVisible, countdownTakingVoice, preparedCountdownVoice)
 
     var musicAccessGranted by remember(context) { mutableStateOf(musicAccessProvider(context)) }
 
@@ -946,17 +934,25 @@ internal fun RunJourneyRoot(
         gpsPermissionLauncher.launch(permissions.toTypedArray())
     }
 
+    var reflectionRetryError by remember { mutableStateOf<String?>(null) }
+
     fun retryReflection(runId: String) {
         if (reflectionCoordinator == null) return
         // An explicit retry can recover a stored server answer after a preview ends.
         if (!cloudEnabled || (hostedAccess == null && !localReflections)) {
-            historyError = "Set up reflections on Start, then reopen this run to retry."
+            reflectionRetryError = if (!cloudEnabled) "Turn on cloud reflections in Run Settings, then retry."
+                else "Set up your reflection connection in Run Settings, then retry."
+            historyError = reflectionRetryError
             return
         }
-        if (!historyVisible && model.state == RunUiState.Saved && completedRunId == runId) {
+        reflectionRetryError = null
+        if (!historyVisible && recapRunId == null && model.state == RunUiState.Saved && completedRunId == runId &&
+            (reflectionState as? RunReflectionState.Failed)?.runId == runId) {
             completionSpeechEligibleRunId = runId
             completionSpeechSpokenRunId = null
-            completionAudioAttempt++
+            // Failed writing can recover inside the same music pause. A pending "Check
+            // again" only joins its existing request and never earns another audio attempt.
+            if (!completionAudioSession.canContinue) completionAudioAttempt++
         }
         if (localBridgePermissionGranted()) reflectionCoordinator.retry(runId)
         else {
@@ -1456,6 +1452,12 @@ internal fun RunJourneyRoot(
                 }
             }
             awaitDurable(onSuccess = {
+                if (kind == RunActionKind.RESUME &&
+                    runUiModelFor(coordinator.journeySnapshot()).state == RunUiState.ActiveRunning) {
+                    // Refresh the existing Spotify grant only after Resume commits. This
+                    // reconnects/read-checks the player; it never issues a playback command.
+                    onOpenMusicPlayer()
+                }
                 if (kind == RunActionKind.COMPLETE) {
                     val saved = coordinator.journeySnapshot().admission as? RunAdmission.RunCompleted
                     saved?.session?.runId?.let { id ->
@@ -1498,8 +1500,7 @@ internal fun RunJourneyRoot(
             is RunReflectionState.Failed -> if (current.runId == completedRunId) {
                 when {
                     runPreferences?.cloudReflectionsEnabled == false -> null
-                    canFinishReflection -> RunCompleteReflectionDisplay.Failed
-                    accessInfo != null -> null
+                    hostedAccess != null || localReflections -> RunCompleteReflectionDisplay.Failed
                     else -> RunCompleteReflectionDisplay.ConnectionNeeded
                 }
             } else {
@@ -1576,7 +1577,7 @@ internal fun RunJourneyRoot(
                 action()
             } }
         },
-        onDeliveryFinished = { completionAudioSession.finish() },
+        onDeliveryFinished = { completionAudioSession.deliveryFinished() },
         onDeliveryCancelled = { completionAudioSession.cancel() }
         )
     }
@@ -1790,6 +1791,8 @@ internal fun RunJourneyRoot(
             splits = recapSplits,
             loadError = recapLoadError,
             actionsEnabled = !actionInFlight,
+            onRetryReflection = { recapRunId?.let(::retryReflection) },
+            reflectionRetryError = reflectionRetryError,
             onRetrySplits = {
                 val id = recapRunId
                 if (id != null) scope.launch {
@@ -1954,6 +1957,7 @@ internal fun RunJourneyRoot(
             }
         },
         reflection = reflectionDisplay,
+        reflectionRetryError = reflectionRetryError,
         onRetryReflection = {
             completedRunId?.let(::retryReflection)
         },
@@ -2126,6 +2130,7 @@ internal fun RunJourneyRoot(
                     try {
                         if (coordinator.finalizeActivity(id)) {
                             reflectionCoordinator?.onActivitySaved(id)
+                            completionAudioSession.saveActivity()
                             stopCompletionAudio?.invoke()
                             completionSpeechEligibleRunId = null
                             recapRunId = id
@@ -2392,6 +2397,33 @@ internal fun RunJourneyRoot(
             }
         )
     }
+}
+
+/** Keep optional voice preparation outside the large journey adapter; ownership is unchanged. */
+@Composable
+private fun RunVoicePreparationEffects(
+    prepareRunVoice: Boolean,
+    runVoiceCues: com.runstate.mobile.reflection.RunVoiceCueCache?,
+    reflectionConnection: ReflectionConnectionState,
+    mayFetchFixedVoice: Boolean,
+    startVoiceVisible: Boolean,
+    countdownTakingVoice: Boolean,
+    preparedCountdownVoice: PreparedCountdownVoice<ReflectionSpeaker>?
+) {
+    LaunchedEffect(prepareRunVoice, runVoiceCues, reflectionConnection, mayFetchFixedVoice) {
+        val cues = runVoiceCues ?: return@LaunchedEffect
+        repeat(12) {
+            if (!prepareRunVoice || cues.hasAll(RUN_VOICE_PREPARED_LINES)) return@LaunchedEffect
+            cues.prefetch(fetchMissing = mayFetchFixedVoice)
+            if (!mayFetchFixedVoice) return@LaunchedEffect
+            delay(15_000L)
+        }
+    }
+    LaunchedEffect(startVoiceVisible, countdownTakingVoice, preparedCountdownVoice) {
+        val prepared = preparedCountdownVoice ?: return@LaunchedEffect
+        if (startVoiceVisible) prepared.prepare() else if (!countdownTakingVoice) prepared.release()
+    }
+    DisposableEffect(preparedCountdownVoice) { onDispose { preparedCountdownVoice?.release() } }
 }
 
 /** Consume the saved receipt once; an interrupted receipt releases delivery without replay. */

@@ -49,7 +49,9 @@ internal data class SongPassageRequest(
      * The runner's music was playing until RunState paused it for the spoken reflection. A
      * paused original then resumes after the passage, as it would have without the pause.
      */
-    val resumePausedOriginal: Boolean = false
+    val resumePausedOriginal: Boolean = false,
+    /** Run completion restores the original song paused until the runner saves the activity. */
+    val keepOriginalPaused: Boolean = false
 ) {
     init {
         require(trackTitle.isNotBlank() && artistName.isNotBlank())
@@ -234,9 +236,13 @@ internal class SpotifySongPassageController(
             report(null, reason)
             return SongPassageResult(SongPassageStatus.UNAVAILABLE)
         }
-        // Restoration target: the prior song and position, playing again if it was paused only for us.
-        val restoreTarget = if (request.resumePausedOriginal && initial.playback == PassagePlayback.PAUSED)
-            initial.copy(playback = PassagePlayback.PLAYING) else initial
+        // Completion keeps its pause even if the player's admission report arrives before focus pauses it.
+        val restoreTarget = when {
+            request.keepOriginalPaused -> initial.copy(playback = PassagePlayback.PAUSED)
+            request.resumePausedOriginal && initial.playback == PassagePlayback.PAUSED ->
+                initial.copy(playback = PassagePlayback.PLAYING)
+            else -> initial
+        }
         val current = Owner(initial).also { it.stageStartedAt = clock.nowMillis() }
         owner = current
         var completed = false
