@@ -36,6 +36,22 @@ active time, caption, Energy change, total mileage, branding and navigation are 
 This additional static preview awaits feedback; it does not replace original #2. The private
 README preserves the generation prompt/source and verification. No app/public-preview change.
 
+**December 6 sharing exploration parked:** Strava already offers flexible activity sharing,
+and runners also assemble posts in tools such as CapCut. More layouts or editing controls alone
+are therefore not a distinctive RunState feature. Preserve the five selected templates as an
+easy finished-card path, but explore a lighter complementary path first: export selected RunState
+elements with transparent backgrounds for composition elsewhere. Useful candidates include a
+compact fact group, an Energy transition, a route treatment or a runner-chosen reflection line.
+The distinctive material is RunState's grounded evidence and meaning, not ownership of a generic
+photo editor.
+
+Reusable layouts that another runner fills with their own content may be considered later. Only
+the arrangement would be reusable; never carry over another person's photos or private run data.
+This is better described as remixable templates, not "open source," and makes no decision about
+publishing RunState's code. Do not build a full editor, marketplace or template community before
+real use shows demand. The December 2 no-default-photo and flexible-content rules still govern.
+This remains planning only: no app implementation or public-preview publication is authorized.
+
 | Preference | Original number | Identifying design | Durable private copy |
 | --- | --- | --- | --- |
 | 1 | #2 | Daylight After the Run — light blue, run selfie above life portrait, open type and Energy change. | `../local/post-run-concepts-2026-12-01/favorite-1-concept-02-daylight.png` |
