@@ -16,6 +16,7 @@ import com.runstate.mobile.data.local.ReflectionBranch
 import com.runstate.mobile.data.local.RunIntention
 import com.runstate.mobile.data.local.TelemetryCoverage
 import com.runstate.mobile.ui.theme.RunStateTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -66,6 +67,40 @@ class RunStyleLabTest {
         rule.onNodeWithText("Missing · choose before the next run").assertExists()
         rule.onNodeWithText("Current 0–10 Effort is missing", substring = true).assertExists()
         rule.onNodeWithText("Keep the exact saved reflection.").assertExists()
+    }
+
+    @Test
+    fun ownerStartCanSaveRunStyleIntentionAndRouteBeforeTheRun() {
+        var savedIntention: RunIntention? = null
+        var savedRoute: String? = null
+        rule.setContent {
+            RunStateTheme(darkTheme = false, dynamicColor = false) {
+                StartRunScreen(
+                    selectedPreRunEnergy = PreRunEnergy.MODERATE,
+                    onSelectPreRunEnergy = {},
+                    onStart = {},
+                    actionsEnabled = true,
+                    onViewHistory = {},
+                    showHistory = true,
+                    showRunStyleContext = true,
+                    onRunContextChanged = { intention, route ->
+                        savedIntention = intention
+                        savedRoute = route
+                    },
+                    modifier = Modifier.systemBarsPadding()
+                )
+            }
+        }
+
+        rule.onNodeWithTag(START_RUN_PLAN_TAG).performClick()
+        rule.onNodeWithTag(START_RUN_PLAN_SHEET_TAG).assertExists()
+        rule.onNodeWithTag(START_RUN_INTENTION_TAG_PREFIX + RunIntention.STEADY.name).performClick()
+        rule.onNodeWithTag(START_RUN_ROUTE_LABEL_TAG).performTextReplacement("River loop")
+        rule.onNodeWithTag(START_RUN_PLAN_SAVE_TAG).performClick()
+        rule.runOnIdle {
+            assertEquals(RunIntention.STEADY, savedIntention)
+            assertEquals("River loop", savedRoute)
+        }
     }
 
     private fun historyRow(number: Int) = RunHistoryItem(

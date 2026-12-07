@@ -244,6 +244,7 @@ internal fun StartRunScreen(
     selectedRunIntention: RunIntention? = null,
     routeLabel: String? = null,
     onRunContextChanged: (RunIntention?, String?) -> Unit = { _, _ -> },
+    showRunStyleContext: Boolean = false,
     startBackground: StartBackground = StartBackground.HERMANN_PARK,
     selectedRunGoal: RunGoal? = null,
     goalDistanceUnit: DistanceUnit = DistanceUnit.MILES,
@@ -262,6 +263,9 @@ internal fun StartRunScreen(
     var intake by remember { mutableStateOf<EnergyIntake?>(null) }
     // A restored former Plan sheet must not become an open Goal editor after this update.
     var runGoalOpen by key("run-goal-editor") { rememberSaveable { mutableStateOf(false) } }
+    var runStyleContextOpen by key("runstyle-context-editor") {
+        rememberSaveable { mutableStateOf(false) }
+    }
     var goalEditorUnit by rememberSaveable(goalDistanceUnit) { mutableStateOf(goalDistanceUnit) }
     var trailsOpen by rememberSaveable { mutableStateOf(false) }
     var exploredTrailId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -486,6 +490,12 @@ internal fun StartRunScreen(
                 onOpenRunSettings = onOpenRunSettings,
                 onOpenGoal = { runGoalOpen = true },
                 goalState = selectedRunGoal?.let { runGoalLabel(it, goalEditorUnit) } ?: "No goal selected",
+                showRunStyleContext = showRunStyleContext,
+                onOpenRunStyleContext = { runStyleContextOpen = true },
+                runStyleContextState = listOfNotNull(
+                    selectedRunIntention?.startLabel(),
+                    routeLabel?.trim()?.takeIf { it.isNotEmpty() }
+                ).joinToString(" · ").ifEmpty { "No context selected" },
                 actionsEnabled = actionsEnabled,
                 setupLoading = setupLoading,
                 musicStatus = when {
@@ -522,6 +532,18 @@ internal fun StartRunScreen(
                 runGoalOpen = false
             },
             onDistanceUnitChanged = { goalEditorUnit = it }
+        )
+    }
+    if (runStyleContextOpen && showRunStyleContext) {
+        RunPlanSheet(
+            selectedIntention = selectedRunIntention,
+            routeLabel = routeLabel,
+            enabled = actionsEnabled && !setupLoading,
+            onDismiss = { runStyleContextOpen = false },
+            onSave = { intention, label ->
+                onRunContextChanged(intention, label)
+                runStyleContextOpen = false
+            }
         )
     }
 }
@@ -567,7 +589,7 @@ private fun RunIntention.startLabel(): String = when (this) {
     RunIntention.HARD_EFFORT -> "Hard effort"
 }
 
-/** Retained while Plan is hidden; saved historical intentions/routes remain unchanged. */
+/** Reused only by the owner RunStyle trial; public Goal navigation remains unchanged. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RunPlanSheet(
@@ -588,8 +610,8 @@ private fun RunPlanSheet(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Plan this run", color = StartInk, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-            Text("What kind of run?", color = StartForest,
+            Text("RunStyle context", color = StartInk, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+            Text("What kind of run are you setting out to do?", color = StartForest,
                 fontSize = 14.sp, lineHeight = 21.sp)
             (listOf<RunIntention?>(null) + RunIntention.entries).forEach { choice ->
                 OutlinedButton(
@@ -603,7 +625,7 @@ private fun RunPlanSheet(
                         .testTag(START_RUN_INTENTION_TAG_PREFIX + (choice?.name ?: "NONE"))
                         .semantics { selected = intention == choice }
                 ) {
-                    Text(choice?.startLabel() ?: "No target",
+                    Text(choice?.startLabel() ?: "No intention",
                         fontWeight = if (intention == choice) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
@@ -620,7 +642,7 @@ private fun RunPlanSheet(
             TextButton(onClick = { onSave(intention, route.trim().takeIf { it.isNotEmpty() }) },
                 enabled = enabled,
                 modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
-                    .testTag(START_RUN_PLAN_SAVE_TAG)) { Text("Save plan", color = StartForestDeep) }
+                    .testTag(START_RUN_PLAN_SAVE_TAG)) { Text("Save context", color = StartForestDeep) }
         }
     }
 }
@@ -634,6 +656,9 @@ private fun StartBottomNavigation(
     onOpenRunSettings: () -> Unit,
     onOpenGoal: () -> Unit,
     goalState: String,
+    showRunStyleContext: Boolean,
+    onOpenRunStyleContext: () -> Unit,
+    runStyleContextState: String,
     actionsEnabled: Boolean,
     setupLoading: Boolean,
     musicStatus: String,
@@ -661,10 +686,17 @@ private fun StartBottomNavigation(
                 enabled = actionsEnabled && !setupLoading,
                 modifier = actionModifier.testTag(START_RUN_GOAL_TAG),
                 accessibilityLabel = "Set a goal", actionState = goalState)
-            // This identifies the current screen. Only the large Start dial can start a run.
-            StartUtilityButton("Run", StartUtilityIcon.RUN, {}, enabled = actionsEnabled,
-                modifier = actionModifier.testTag(START_RUN_TAB_TAG),
-                accessibilityLabel = "Run", currentScreen = true)
+            if (showRunStyleContext) {
+                StartUtilityButton("RunStyle", StartUtilityIcon.PLAN, onOpenRunStyleContext,
+                    enabled = actionsEnabled && !setupLoading,
+                    modifier = actionModifier.testTag(START_RUN_PLAN_TAG),
+                    accessibilityLabel = "Set RunStyle context", actionState = runStyleContextState)
+            } else {
+                // This identifies the current screen. Only the large Start dial can start a run.
+                StartUtilityButton("Run", StartUtilityIcon.RUN, {}, enabled = actionsEnabled,
+                    modifier = actionModifier.testTag(START_RUN_TAB_TAG),
+                    accessibilityLabel = "Run", currentScreen = true)
+            }
             StartUtilityButton("Settings", StartUtilityIcon.SETTINGS, onOpenRunSettings,
                 enabled = actionsEnabled && !setupLoading,
                 modifier = actionModifier.testTag(START_RUN_SETTINGS_TAG),

@@ -525,9 +525,11 @@ internal fun RunJourneyRoot(
         goalDistanceMeters = (goal as? RunGoal.Distance)?.meters
         goalActiveMillis = (goal as? RunGoal.Time)?.activeMillis
     }
-    // Plan is hidden: a restored draft must not silently apply an unseen intention/route.
-    // Context already saved on a started or completed run remains owned by Room.
-    LaunchedEffect(Unit) { runIntention = null; routeLabel = null }
+    // Public Goal navigation must not silently apply an unseen former Plan draft. Owner builds
+    // expose this state through RunStyle context, so configuration restoration remains honest.
+    LaunchedEffect(ownerToolsAvailable) {
+        if (!ownerToolsAvailable) { runIntention = null; routeLabel = null }
+    }
     // GPS is the normal path. An explicit Sample demo is a temporary draft, never a saved default.
     val gpsModeSaver = remember(runSettingsSessionId, ownerToolsAvailable) {
         Saver<Boolean, Any>(
@@ -1402,7 +1404,7 @@ internal fun RunJourneyRoot(
                         gpsStartRequested = false
                         startGpsRun(context, preRunEnergy, observeMusicForRun,
                             shareMusicForRun, shareMusicForRun && runPreferences?.findSongSnippets == true,
-                            null, null, preRunEnergyRecordedAt, runGoal, runCompany)
+                            runIntention, routeLabel, preRunEnergyRecordedAt, runGoal, runCompany)
                     } catch (_: RuntimeException) {
                         gpsStartDispatched = false
                         gpsPreviewRestart++ // Retry even if dispatch failed within one frame.
@@ -1421,8 +1423,8 @@ internal fun RunJourneyRoot(
                             musicObservationRequested = observeMusicForRun,
                             musicReflectionSharingAllowed = shareMusicForRun,
                             songSnippetLookupAllowed = shareMusicForRun && runPreferences?.findSongSnippets == true,
-                            runIntention = null,
-                            routeLabel = null,
+                            runIntention = runIntention,
+                            routeLabel = routeLabel,
                             preRunEnergyRecordedAtEpochMillis = preRunEnergyRecordedAt,
                             goal = runGoal, company = runCompany
                         )
@@ -1807,20 +1809,8 @@ internal fun RunJourneyRoot(
         return
     }
 
-    val activeReflection = reflectionState?.takeIf { current ->
-        when (current) {
-            is RunReflectionState.Preparing -> current.runId == completedRunId
-            is RunReflectionState.Ready -> current.runId == completedRunId
-            is RunReflectionState.Failed -> current.runId == completedRunId
-            RunReflectionState.Idle -> false
-        }
-    }
-    val selectedEnergy: ReflectionBranch? = when (activeReflection) {
-        is RunReflectionState.Preparing -> activeReflection.energy
-        is RunReflectionState.Ready -> activeReflection.energy
-        is RunReflectionState.Failed -> activeReflection.energy
-        else -> null
-    }
+    val activeReflection = matchingReflectionState(reflectionState, completedRunId)
+    val selectedEnergy: ReflectionBranch? = reflectionEnergy(activeReflection)
 
     val completedRun = completedRuns?.firstOrNull { it.runId == completedRunId }
     val presentedRunId = completedRunId
@@ -1903,7 +1893,7 @@ internal fun RunJourneyRoot(
                             observeMusicForRun,
                             shareMusicForRun,
                             shareMusicForRun && runPreferences?.findSongSnippets == true,
-                            null, null, preRunEnergyRecordedAt, runGoal, runCompany
+                            runIntention, routeLabel, preRunEnergyRecordedAt, runGoal, runCompany
                         )
                     } catch (_: RuntimeException) {
                         gpsMessage = "Android could not restart GPS. Cancel and try again."
@@ -1919,8 +1909,8 @@ internal fun RunJourneyRoot(
                             musicObservationRequested = observeMusicForRun,
                             musicReflectionSharingAllowed = shareMusicForRun,
                             songSnippetLookupAllowed = shareMusicForRun && runPreferences?.findSongSnippets == true,
-                            runIntention = null,
-                            routeLabel = null,
+                            runIntention = runIntention,
+                            routeLabel = routeLabel,
                             preRunEnergyRecordedAtEpochMillis = preRunEnergyRecordedAt,
                             goal = runGoal, company = runCompany
                         )
@@ -1974,6 +1964,7 @@ internal fun RunJourneyRoot(
             runIntention = intention
             routeLabel = label?.trim()?.takeIf { it.isNotEmpty() }
         },
+        showRunStyleContext = ownerToolsAvailable,
         selectedRunGoal = runGoal,
         onRunGoalChanged = ::changeRunGoal,
         gpsSelected = gpsSelected,
@@ -2625,6 +2616,25 @@ internal fun RunCompleteSpeechEffect(
             // Consume this arrival attempt once; a missing engine never replays on resume.
         }
     }
+}
+
+private fun matchingReflectionState(
+    state: RunReflectionState?,
+    completedRunId: String?
+): RunReflectionState? = state?.takeIf { current ->
+    when (current) {
+        is RunReflectionState.Preparing -> current.runId == completedRunId
+        is RunReflectionState.Ready -> current.runId == completedRunId
+        is RunReflectionState.Failed -> current.runId == completedRunId
+        RunReflectionState.Idle -> false
+    }
+}
+
+private fun reflectionEnergy(state: RunReflectionState?): ReflectionBranch? = when (state) {
+    is RunReflectionState.Preparing -> state.energy
+    is RunReflectionState.Ready -> state.energy
+    is RunReflectionState.Failed -> state.energy
+    else -> null
 }
 
 /** Preparing a voice never makes an old History row or another run eligible to speak. */

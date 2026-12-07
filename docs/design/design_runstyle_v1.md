@@ -31,7 +31,10 @@ chronological and point-in-time. Activity's owner Lab shows every family's suppo
 counts, the latest run's reasons, comparison count and stage advances. Expanding a run shows an
 owner-only characteristics checklist for GPS, intention, route, both Energy answers, Effort,
 company, shoes, weather and splits. Existing History editors can add/correct finish Energy, Effort
-and company. Starting Energy and intention remain pre-run facts; route correction is not yet added.
+and company. The owner Start navigation replaces its non-actionable Run tab with RunStyle, opening
+the retained intention/route sheet before a run. Those values now reach both GPS and Sample start
+paths and survive configuration restoration. Starting Energy and intention remain pre-run facts;
+route correction is not yet added.
 
 This is a measurement foundation, not a positive-outcome guarantee. Facets, habit identity,
 notifications, public wording, persistent insight logs, feedback ratings, calories/nutrition and

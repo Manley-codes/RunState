@@ -21,14 +21,18 @@ eligible-run count, all family counts/stages, and the latest run's exact reasons
 count. Each expanded run has an owner-only characteristics checklist covering GPS, intention,
 route, starting/finish Energy, Effort, company, shoes, weather and splits. Existing History editors
 can add or correct finish Energy, Effort and company without changing the saved reflection.
-Starting Energy and intention remain pre-run facts; route is currently view-only. Release users see
+The owner Start navigation now exposes RunStyle context in place of its non-actionable Run tab,
+reusing the retained intention/route sheet. Both GPS and Sample start paths save those values, and
+configuration restoration no longer clears a visible owner draft. Starting Energy and intention
+remain pre-run facts; route is currently view-only after saving. Release users see
 none of this. There is no schema migration, provider input, Settings toggle, public-preview change,
 announcement or persistent insight ledger. Calories/nutrition, strength/recovery, facets and public
 UX remain deferred until field evidence supports them.
 
-Ten focused engine tests pass. Debug and Release JVM suites and both assemblies pass. Two focused
+Ten focused engine tests pass. Debug and Release JVM suites and both assemblies pass. Three focused
 emulator Compose tests prove owner gating, transparent latest evidence, stage display, checklist
-visibility and preserved reflection text. Full Android instrumentation was not rerun.
+visibility, preserved reflection text and pre-run intention/route entry. Full Android
+instrumentation was not rerun.
 
 During the first physical-phone instrumentation attempt, Android's test install path rejected a
 version downgrade and unexpectedly left the main package unregistered. A private pre-test archive
