@@ -695,6 +695,35 @@ internal class SpotifyAppRemoteConnection internal constructor(
             } }
             return true
         }
+        override fun playFromTrackUriAtPosition(uri: String, positionMillis: Long): Boolean {
+            owned()
+            if (!onDemand || canonicalSpotifyTrackUri(uri) == null || positionMillis < 0L) return false
+            val old = checkNotNull(selected)
+            val load = SpotifyPendingTrackLoad(uri, old.mediaId, old.positionMillis,
+                SystemClock.elapsedRealtime(), targetPosition = positionMillis, keepPlaying = true)
+            pending = load
+            connected.playerApi.play(uri).setResultCallback { onMain {
+                if (currentConnection() && pending === load) {
+                    load.loadAcknowledged = true
+                    player?.let(::observe)
+                    refreshPlayer(force = true)
+                }
+            } }.setErrorCallback { onMain {
+                if (currentConnection() && pending === load) {
+                    load.loadAcknowledged = true
+                    player?.let(::observe)
+                }
+            } }
+            // App Remote has no play-at-offset call. Dispatching both commands together avoids
+            // the audible load-pause-play cycle; the controller confirms the resulting identity,
+            // position and continuous playback before it owns the excerpt.
+            connected.playerApi.seekTo(positionMillis).setResultCallback { onMain {
+                if (currentConnection()) refreshPlayer(force = true)
+            } }.setErrorCallback { onMain {
+                if (currentConnection()) refreshPlayer(force = true)
+            } }
+            return true
+        }
         override fun cancelPendingTrackLoad() {
             pending?.let { it.cancelled = true }
             if (currentConnection()) player?.let(::observe) else containDisconnectedLoad()
@@ -801,7 +830,7 @@ internal fun mayPauseNativeSpotifyCleanup(expected: SongPassageSnapshot, actual:
 
 /** No SDK/Android dependency: late-load containment must yield to any observed user intervention. */
 internal class SpotifyPendingTrackLoad(val target: String, val previous: String?, val previousPosition: Long,
-    val started: Long) {
+    val started: Long, val targetPosition: Long = 0L, val keepPlaying: Boolean = false) {
     var cancelled = false
     var pauseSent = false
     var pauseAcknowledged = false
@@ -811,7 +840,8 @@ internal class SpotifyPendingTrackLoad(val target: String, val previous: String?
     /** A fresh Android observation may arrive first, while the SDK still shows the original paused song. */
     fun shouldPauseFromNative(report: SongPassageSnapshot?, sessionKey: Any?, expectedDuration: Long,
         sdkUri: String?, sdkPaused: Boolean, sdkPosition: Long, now: Long): Boolean {
-        if (cancelled || pauseSent || report == null || sessionKey == null || sdkUri != previous ||
+        if (cancelled && !keepPlaying || keepPlaying && !cancelled || pauseSent ||
+            report == null || sessionKey == null || sdkUri != previous ||
             !sdkPaused || abs(sdkPosition - previousPosition) > 1_500L) return false
         val age = report.positionUpdateAgeMillis ?: return false
         return report.sessionKey == sessionKey && report.sourcePackage == "com.spotify.music" &&
@@ -824,9 +854,22 @@ internal class SpotifyPendingTrackLoad(val target: String, val previous: String?
     fun observe(uri: String?, paused: Boolean, position: Long, now: Long,
         verifiedEntrance: Boolean = false): SpotifyLoadAction {
         if (uri == target) {
+            val elapsed = (now - started).coerceAtLeast(0L)
+            val nearTarget = abs(position - targetPosition - elapsed) <= 1_500L ||
+                abs(position - targetPosition) <= 1_500L
+            val ownedEntrance = nearTarget || position in 0..(elapsed + 1_500L)
+            if (keepPlaying) {
+                if (!cancelled) {
+                    if (paused) return SpotifyLoadAction.RELEASE
+                    return if (verifiedEntrance && nearTarget) SpotifyLoadAction.RELEASE else SpotifyLoadAction.WAIT
+                }
+                if (paused && pauseAcknowledged) return SpotifyLoadAction.RELEASE
+                return if (!paused && ownedEntrance && (!pauseSent || pauseAcknowledged))
+                    SpotifyLoadAction.PAUSE_TARGET else SpotifyLoadAction.RELEASE
+            }
             if (paused && loadAcknowledged && pauseAcknowledged) return SpotifyLoadAction.RELEASE
             if (!cancelled) {
-                val nearStart = position in 0..((now - started).coerceAtLeast(0L) + 1_500L)
+                val nearStart = position in 0..(elapsed + 1_500L)
                 // Contain the very first verified PLAYING report, without waiting for a polling tick.
                 // If play completed after that first pause, allow one pause against the completed load.
                 val needsPause = !pauseSent || loadAcknowledged && pauseAcknowledged && !pauseSentAfterLoadAcknowledgement

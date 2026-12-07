@@ -22,6 +22,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 
 class RunCompleteSpeechTest {
     private val runId = "0f6a2c1e-9d43-4b7a-9c21-7b5e8a4d1f30"
@@ -90,6 +91,70 @@ class RunCompleteSpeechTest {
         fixture.session.saveActivity()
         assertEquals(2, fixture.releases)
         assertEquals(1, fixture.resumes)
+    }
+
+    @Test fun switchedPassageStaysPausedUntilSaveRestoresAndContinuesTheOriginal() = runBlocking {
+        val fixture = CompletionAudioFixture(holdUntilSave = true)
+        val original = requireNotNull(fixture.current)
+        assertTrue(fixture.session.begin())
+        fixture.current = original.copy(playback = PassagePlayback.PAUSED)
+        assertTrue(fixture.session.shouldDeferPassageRestore(
+            fixture.current!!.copy(sessionKey = "spotify-sdk-session")))
+        fixture.session.expectPassagePlayback()
+        fixture.session.releaseForPassage()
+        val selected = original.copy(mediaId = "spotify:track:fictional-selected",
+            title = "Fictional selection", positionMillis = 49_000L,
+            playback = PassagePlayback.PAUSED)
+        fixture.current = selected
+        var restores = 0
+        var abandoned = 0
+        assertTrue(fixture.session.deferPassageRestore(selected, restore = { releaseAfterCommand ->
+            restores++
+            releaseAfterCommand()
+            fixture.current = original.copy(playback = PassagePlayback.PLAYING)
+            true
+        }, abandon = { abandoned++ }))
+
+        fixture.session.deliveryFinished()
+        assertEquals(2, fixture.pauseRequests)
+        assertEquals(1, fixture.releases)
+        assertEquals(selected.mediaId, fixture.current!!.mediaId)
+        fixture.session.saveActivityAndRestore()
+
+        assertEquals(1, restores)
+        assertEquals(0, abandoned)
+        assertEquals(2, fixture.releases)
+        assertEquals(original.mediaId, fixture.current!!.mediaId)
+        assertEquals(PassagePlayback.PLAYING, fixture.current!!.playback)
+        assertEquals(listOf(CompletionEvent.PAUSE_HELD, CompletionEvent.PASSAGE_STARTING,
+            CompletionEvent.PASSAGE_READY, CompletionEvent.WAITING_FOR_SAVE, CompletionEvent.FINISHED),
+            fixture.events)
+    }
+
+    @Test fun leavingBeforeSaveAbandonsADeferredRestoreWithoutStartingMusic() {
+        val fixture = CompletionAudioFixture(holdUntilSave = true)
+        val original = requireNotNull(fixture.current)
+        assertTrue(fixture.session.begin())
+        fixture.current = original.copy(playback = PassagePlayback.PAUSED)
+        fixture.session.expectPassagePlayback()
+        fixture.session.releaseForPassage()
+        val selected = original.copy(mediaId = "spotify:track:fictional-selected",
+            title = "Fictional selection", positionMillis = 49_000L,
+            playback = PassagePlayback.PAUSED)
+        fixture.current = selected
+        var restores = 0
+        var abandoned = 0
+        assertTrue(fixture.session.deferPassageRestore(selected,
+            restore = { restores++; true }, abandon = { abandoned++ }))
+        fixture.session.deliveryFinished()
+
+        fixture.session.cancel()
+        fixture.session.cancel()
+
+        assertEquals(0, restores)
+        assertEquals(1, abandoned)
+        assertEquals(2, fixture.releases)
+        assertEquals(PassagePlayback.PAUSED, fixture.current!!.playback)
     }
 
     @Test fun saveNeverResumesAfterManualPlaybackChangesCancellationOrUnavailableFocus() {

@@ -2121,7 +2121,7 @@ internal fun RunJourneyRoot(
                     try {
                         if (coordinator.finalizeActivity(id)) {
                             reflectionCoordinator?.onActivitySaved(id)
-                            completionAudioSession.saveActivity()
+                            completionAudioSession.saveActivityAndRestore()
                             stopCompletionAudio?.invoke()
                             completionSpeechEligibleRunId = null
                             recapRunId = id

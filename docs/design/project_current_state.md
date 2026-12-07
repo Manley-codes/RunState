@@ -8940,7 +8940,7 @@ Note: `Runner.getCity()/getState()` exist (added June 26).
 - Explain Java/OOP concepts as you build (value object, nullable Double, setObject vs setDouble, etc.)
 - Present options with a recommendation; user decides before code is written
 - Flag when it's a good time to commit
-## December 7, 2026 — automatic trail / exact saved-route foundation (owner build, not installed)
+## December 7, 2026 — automatic trail / exact saved-route foundation (owner build installed)
 
 Manley authorized implementation while leaving for a run with the phone disconnected. The prior
 installed build already preserves accepted GPS points, so that run can be analyzed after the next
@@ -8959,5 +8959,44 @@ The owner checklist labels a detection as trial-only/not-yet-used. Real-route re
 later durable automatic identity should require demonstrated strong matches and explicit
 provenance. No database migration, Setting, backend, provider key or public preview change.
 Verification: `:app:testDebugUnitTest`, `:app:compileDebugKotlin
-:app:compileDebugAndroidTestKotlin` and three isolated emulator wording checks pass. Physical
-install/live-source review awaits Manley’s return.
+:app:compileDebugAndroidTestKotlin` and three isolated emulator wording checks pass. The matching
+version-code-4 owner build was later installed with the completion-audio repair below. The exact
+route and live trail-source result still need review on the December 7 and older GPS runs.
+
+## December 7, 2026 — run-completion Spotify handoff repair (installed, listening proof pending)
+
+Manley’s first real run with the current completion sequence otherwise went well. He reported two
+short but audible transition defects: after the reflection, the current or selected song could
+start and stop before the full excerpt; after the excerpt, the original song could start and stop
+before **Save Activity**.
+
+The first defect had two concrete causes. RunState abandoned its shared audio-focus pause before
+dispatching the deliberate excerpt play command, which briefly allowed paused Spotify playback to
+return. When Spotify App Remote could not silently prepare a different recording, the fallback
+also loaded it by playing, paused it, sought to the editorial entrance and played it again. The
+completion-only fallback now retains focus through the command and dispatches one positioned,
+continuous selected-track start. The controller still confirms the exact canonical recording,
+metadata, duration, position and owned playback trajectory; cancellation still contains only that
+owned load. Silent-prepare and non-completion behavior remain unchanged.
+
+For the second defect, a switched excerpt now remains paused at its ending while Completion is
+visible. Its leased transport and exact original/selection evidence are retained without issuing
+an original-track load. Only a successful durable **Save Activity** may restore and continue the
+unchanged originally playing recording, with the play command dispatched before focus release.
+Leaving, focus loss, a manual song/seek/play change or failed validation abandons the deferred
+restore and never starts music. A same-recording excerpt keeps the simpler existing paused restore.
+
+No Room schema, saved run, reflection text, snippet timing, backend, Setting or public preview was
+changed. Verification passes **1,044 Debug JVM tests**, `assembleDebug` and `lintVitalRelease`.
+
+The first generic Debug install was safely rejected as a version downgrade; no forced downgrade
+or uninstall was attempted. A new Debug artifact was built as version **4 / 1.0.0-owner.4** and its
+certificate matched the installed owner certificate before an ordinary in-place update. The final
+APK SHA-256 is `76ef745a5699dd4653dd1c4ec91bca5da74123160c127f4521a380f2279ca812`. Before/final private
+snapshots have no changed/new table or preference hashes: **85 completed runs, 24,363 location
+points, 36,125 music observations, two shoes and five preference files** remain; integrity is OK
+with zero foreign-key violations. The phone reports version 4 / 1.0.0-owner.4.
+
+The remaining proof is one owner-phone run-completion listen with a different selected excerpt:
+no false start after reflection, silence after the excerpt, then original-song return only after
+Save.

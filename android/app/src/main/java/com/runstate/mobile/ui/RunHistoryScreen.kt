@@ -110,6 +110,8 @@ import com.runstate.mobile.music.SongPassageDiagnostic
 import com.runstate.mobile.music.SongPassageSession
 import com.runstate.mobile.music.SongPassageSnapshot
 import com.runstate.mobile.music.SONG_PASSAGE_RETURN_GAP_MILLIS
+import com.runstate.mobile.music.DeferredSongPassageRestore
+import com.runstate.mobile.music.SpotifyDeferredSongRestorer
 import com.runstate.mobile.music.SpotifySongPassageController
 import com.runstate.mobile.music.SpotifyAppRemoteConnection
 import com.runstate.mobile.music.sameSpotifyRecordingDuration
@@ -200,14 +202,20 @@ internal class CompletionAudioSession(
 ) {
     enum class Event { PAUSE_HELD, RECEIPT_REQUESTED, RECEIPT_FINISHED, ENERGY_CHOSEN,
         TEXT_READY, VOICE_READY, REFLECTION_STARTED, PASSAGE_LOADING, FOCUS_TO_PASSAGE, PAUSE_REHELD,
-        FOCUS_LOST, PASSAGE_READY, WAITING_FOR_SAVE, FINISHED, CANCELLED }
+        PASSAGE_STARTING, FOCUS_LOST, PASSAGE_READY, WAITING_FOR_SAVE, FINISHED, CANCELLED }
     private enum class Phase { NEW, HOLDING, PASSAGE, PASSAGE_HOLD, FINISHED, CANCELLED }
+    private data class DeferredRestore(
+        val pausedSelection: SongPassageSnapshot,
+        val restore: suspend (() -> Unit) -> Boolean,
+        val abandon: () -> Unit
+    )
     private var phase = Phase.NEW
     private var held = false
     private var pauseEpoch = 0L
     private var handoffLossSeen = false
     private var original: SongPassageSnapshot? = null
     private var resumeAfterSave = false
+    private var deferredRestore: DeferredRestore? = null
     private val voices = mutableMapOf<Any, Pair<String, (String) -> Unit>>()
     private val createdAtNanos = System.nanoTime()
     private val notedEvents = mutableSetOf<Event>()
@@ -266,6 +274,16 @@ internal class CompletionAudioSession(
 
     fun resumePausedOriginal(admitted: SongPassageSnapshot? = null): Boolean {
         if (holdMusicUntilSave) return false
+        return matchesPausedOriginal(admitted)
+    }
+
+    /** A run completion may defer a switched-track restore only for its originally playing song. */
+    fun shouldDeferPassageRestore(admitted: SongPassageSnapshot? = null): Boolean {
+        if (!holdMusicUntilSave) return false
+        return matchesPausedOriginal(admitted)
+    }
+
+    private fun matchesPausedOriginal(admitted: SongPassageSnapshot?): Boolean {
         val before = original ?: return false
         val now = try { snapshot() } catch (_: RuntimeException) { null } ?: return false
         val sameAdmitted = admitted == null ||
@@ -314,12 +332,33 @@ internal class CompletionAudioSession(
         }
     }
 
+    /** Arm the deliberate excerpt play before its command can synchronously request focus. */
+    fun expectPassagePlayback() {
+        if (phase != Phase.HOLDING && phase != Phase.PASSAGE_HOLD) return
+        phase = Phase.PASSAGE
+        handoffLossSeen = false
+        voices.clear()
+        note(Event.PASSAGE_STARTING)
+    }
+
     fun releaseForPassage() {
         if (phase != Phase.HOLDING && phase != Phase.PASSAGE && phase != Phase.PASSAGE_HOLD) return
         phase = Phase.PASSAGE
         note(Event.PASSAGE_READY)
         voices.clear()
         releaseHold()
+    }
+
+    /** Keep a switched excerpt paused and retain its transport until Save Activity. */
+    fun deferPassageRestore(
+        pausedSelection: SongPassageSnapshot,
+        restore: suspend (() -> Unit) -> Boolean,
+        abandon: () -> Unit
+    ): Boolean {
+        if (!holdMusicUntilSave || phase != Phase.PASSAGE || deferredRestore != null ||
+            original?.playback != PassagePlayback.PLAYING) return false
+        deferredRestore = DeferredRestore(pausedSelection, restore, abandon)
+        return true
     }
 
     /** Completion keeps its pause after speaking; History and demos retain immediate release. */
@@ -331,6 +370,25 @@ internal class CompletionAudioSession(
             return
         }
         if (phase != Phase.PASSAGE && phase != Phase.PASSAGE_HOLD) return
+        val deferred = deferredRestore
+        if (deferred != null) {
+            if (!unchangedPaused(deferred.pausedSelection)) { finish(); return }
+            phase = Phase.HOLDING
+            if (!held) pauseEpoch++
+            held = true
+            val epoch = pauseEpoch
+            val granted = try { requestPause { if (pauseEpoch == epoch) onPauseLost() } }
+            catch (_: RuntimeException) { false }
+            if (phase != Phase.HOLDING) return
+            if (!granted) {
+                cancel()
+                onInterrupted()
+                return
+            }
+            resumeAfterSave = true
+            note(Event.WAITING_FOR_SAVE)
+            return
+        }
         // A passage restores the original recording paused. Take focus back only after
         // that exact restoration; never pause a different song the runner selected.
         if (!unchangedPausedOriginal()) { finish(); return }
@@ -360,6 +418,34 @@ internal class CompletionAudioSession(
         }
     }
 
+    /** Save may own a still-paused selected excerpt whose original cannot be loaded silently. */
+    suspend fun saveActivityAndRestore() {
+        val deferred = deferredRestore
+        if (deferred == null) {
+            saveActivity()
+            return
+        }
+        val allowed = holdMusicUntilSave && resumeAfterSave && phase == Phase.HOLDING &&
+            unchangedPaused(deferred.pausedSelection)
+        deferredRestore = null
+        resumeAfterSave = false
+        if (!allowed) {
+            try { deferred.abandon() } catch (_: RuntimeException) { }
+            finish()
+            return
+        }
+        phase = Phase.PASSAGE
+        voices.clear()
+        try {
+            deferred.restore { releaseForPassage() }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) { }
+        finally {
+            finish()
+        }
+    }
+
     private fun unchangedPausedOriginal(): Boolean {
         val before = original ?: return false
         val now = try { snapshot() } catch (_: RuntimeException) { null } ?: return false
@@ -370,11 +456,22 @@ internal class CompletionAudioSession(
             kotlin.math.abs(before.positionMillis - now.positionMillis) <= 2_000L
     }
 
+    private fun unchangedPaused(expected: SongPassageSnapshot): Boolean {
+        val now = try { snapshot() } catch (_: RuntimeException) { null } ?: return false
+        val sameIdentity = expected.sourcePackage == now.sourcePackage && expected.mediaId == now.mediaId &&
+            (now.mediaId != null || expected.title == now.title && expected.artist == now.artist)
+        return now.playback == PassagePlayback.PAUSED && now.canPlay &&
+            sameIdentity &&
+            sameSpotifyRecordingDuration(expected.durationMillis, now.durationMillis, now.mediaId) &&
+            kotlin.math.abs(expected.positionMillis - now.positionMillis) <= 2_000L
+    }
+
     fun finish() {
         if (phase == Phase.FINISHED || phase == Phase.CANCELLED) return
         phase = Phase.FINISHED
         note(Event.FINISHED)
         voices.clear()
+        abandonDeferredRestore()
         releaseHold()
     }
 
@@ -384,6 +481,7 @@ internal class CompletionAudioSession(
         phase = Phase.CANCELLED
         note(Event.CANCELLED)
         voices.clear()
+        abandonDeferredRestore()
         releaseHold()
         callbacks.forEach { (id, lost) -> lost(id) }
     }
@@ -393,6 +491,12 @@ internal class CompletionAudioSession(
         held = false
         pauseEpoch++
         try { releasePause() } catch (_: RuntimeException) { }
+    }
+
+    private fun abandonDeferredRestore() {
+        val deferred = deferredRestore ?: return
+        deferredRestore = null
+        try { deferred.abandon() } catch (_: RuntimeException) { }
     }
 }
 
@@ -1167,6 +1271,29 @@ internal class AndroidReflectionSpeechPlatform(
     private val snippetChimeLevel: SnippetChimeLevel = SnippetChimeLevel.RUN,
     passageDiagnosticObserver: (SongPassageDiagnostic) -> Unit = ::logSongPassage
 ) : ReflectionSpeechPlatform {
+    private class DeferredPassageLease(
+        private val session: SongPassageSession,
+        private val scope: CoroutineScope
+    ) {
+        private var claimed = false
+
+        suspend fun restore(plan: DeferredSongPassageRestore, onPlaybackCommand: () -> Unit): Boolean {
+            if (claimed) return false
+            claimed = true
+            return try {
+                SpotifyDeferredSongRestorer(session).restoreAndPlay(plan, onPlaybackCommand)
+            } finally {
+                withContext(NonCancellable) { session.release() }
+            }
+        }
+
+        fun abandon() {
+            if (claimed) return
+            claimed = true
+            scope.launch(NonCancellable) { session.release() }
+        }
+    }
+
     private class MemoryAudioSource(private var audio: ByteArray?) : MediaDataSource() {
         @Synchronized override fun getSize(): Long = audio?.size?.toLong() ?: 0L
         @Synchronized override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
@@ -1208,6 +1335,7 @@ internal class AndroidReflectionSpeechPlatform(
     private var passageController: SpotifySongPassageController? = null
     private var passageJob: Job? = null
     private var passageId: String? = null
+    private var deferredPassage: DeferredPassageLease? = null
     private var closingChime: SnippetClosingChime? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
@@ -1540,8 +1668,9 @@ internal class AndroidReflectionSpeechPlatform(
         onFocusLost: (String) -> Unit
     ): Boolean {
         stopSongPassage()
+        abandonDeferredPassage()
         if (closed) return false
-        // Music paused only for this reflection resumes after the snippet.
+        // Ordinary playback restores after the snippet; run completion may retain it until Save.
         passageId = utteranceId
         passageJob = passageScope.launch {
             val controlsOwner = Any()
@@ -1558,7 +1687,9 @@ internal class AndroidReflectionSpeechPlatform(
                         ?: AndroidSpotifyPassageSession(appContext)
                     val chime = SnippetClosingChime(appContext, snippetChimeLevel)
                     closingChime = chime
+                    var sessionTransferred = false
                     val controller = SpotifySongPassageController(session,
+                        onEntranceStarting = { completionAudio?.expectPassagePlayback() },
                         onEntranceReady = {
                             completionAudio?.releaseForPassage() ?: releaseAudioFocus()
                         }, quiescePausedBeforeEntry = true, pauseBeforeMusicReturns = true,
@@ -1571,16 +1702,43 @@ internal class AndroidReflectionSpeechPlatform(
                         session.expectTrack(passage)
                         session.prepareForPlayback()
                         // Recheck after every queued/SDK wait, against the track being admitted.
-                        val resumeOriginal = completionAudio?.resumePausedOriginal(session.snapshot())
+                        val admitted = session.snapshot()
+                        val resumeOriginal = completionAudio?.resumePausedOriginal(admitted)
                             ?: (passage.resumePausedOriginal || resumeMusicAfter == utteranceId)
                         val passageToPlay = passage.copy(resumePausedOriginal = resumeOriginal,
-                            keepOriginalPaused = passage.keepOriginalPaused || completionAudio?.holdMusicUntilSave == true)
-                        controller.play(passageToPlay)
+                            keepOriginalPaused = passage.keepOriginalPaused || completionAudio?.holdMusicUntilSave == true,
+                            deferOriginalRestore = passage.deferOriginalRestore ||
+                                completionAudio?.shouldDeferPassageRestore(admitted) == true)
+                        val result = controller.play(passageToPlay)
+                        val deferred = result.deferredRestore
+                        if (deferred != null) {
+                            val completion = completionAudio
+                            val lease = DeferredPassageLease(session, passageScope)
+                            val registered = completion?.deferPassageRestore(
+                                pausedSelection = deferred.pausedSelection,
+                                restore = { onPlaybackCommand ->
+                                    try { lease.restore(deferred, onPlaybackCommand) }
+                                    finally { if (deferredPassage === lease) deferredPassage = null }
+                                },
+                                abandon = {
+                                    if (deferredPassage === lease) deferredPassage = null
+                                    lease.abandon()
+                                }
+                            ) == true
+                            if (registered) {
+                                deferredPassage = lease
+                                sessionTransferred = true
+                            } else {
+                                return@withLock result.copy(status = SongPassageStatus.FAILED,
+                                    deferredRestore = null)
+                            }
+                        }
+                        result
                     }
                     finally {
                         chime.close()
                         if (closingChime === chime) closingChime = null
-                        withContext(NonCancellable) { session.release() }
+                        if (!sessionTransferred) withContext(NonCancellable) { session.release() }
                         if (passageController === controller) passageController = null
                     }
                 }
@@ -1612,6 +1770,12 @@ internal class AndroidReflectionSpeechPlatform(
         passageController?.stop()
         passageJob?.cancel()
         passageJob = null
+    }
+
+    private fun abandonDeferredPassage() {
+        val deferred = deferredPassage ?: return
+        deferredPassage = null
+        deferred.abandon()
     }
 
     override fun prepareSongPassageConnection() {
@@ -1654,6 +1818,7 @@ internal class AndroidReflectionSpeechPlatform(
         closed = true
         stopReflectionAudio()
         stopSongPassage()
+        abandonDeferredPassage()
         passageScope.cancel()
         stopInstrumental()
         try { releaseAudioFocus() } catch (_: RuntimeException) { }

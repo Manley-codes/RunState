@@ -102,6 +102,13 @@ class SpotifySongPassageTest {
         }
         override fun prepareFromTrackUri(uri: String): Boolean = loadTrack(uri, true)
         override fun playFromTrackUri(uri: String): Boolean = loadTrack(uri, false)
+        override fun playFromTrackUriAtPosition(uri: String, positionMillis: Long): Boolean {
+            commands += "playTrackAt:$uri:$positionMillis"
+            val target = tracks[uri] ?: return false
+            replace(target.copy(positionMillis = positionMillis, playback = PassagePlayback.PLAYING,
+                canPlay = false, canPause = true))
+            return true
+        }
         override fun cancelPendingTrackLoad() {
             val uncooperativePending = pendingTrack
             pause()
@@ -566,14 +573,75 @@ class SpotifySongPassageTest {
             val clock = Clock()
             val session = Session(clock).apply { if (switchTrack) enableTrackSelection() }
             val passage = (if (switchTrack) selectedRequest else request).copy(
-                keepOriginalPaused = true, resumePausedOriginal = true)
+                keepOriginalPaused = true, resumePausedOriginal = true,
+                deferOriginalRestore = switchTrack)
             val result = SpotifySongPassageController(session, clock).play(passage)
-            assertEquals(SongPassageResult(SongPassageStatus.FINISHED, true), result)
+            assertEquals(SongPassageStatus.FINISHED, result.status)
             assertEquals(PassagePlayback.PAUSED, session.snapshot().playback)
-            assertEquals(60_000L, session.snapshot().positionMillis)
             assertEquals("Only the selected passage should play", 1, session.commands.count { it == "play" })
-            if (switchTrack) assertEquals(originalUri, session.snapshot().mediaId)
+            if (switchTrack) {
+                assertFalse(result.playbackRestored)
+                assertEquals(selectedUri, session.snapshot().mediaId)
+                assertEquals(49_000L, session.snapshot().positionMillis)
+                assertEquals(originalUri, requireNotNull(result.deferredRestore).original.mediaId)
+            } else {
+                assertEquals(SongPassageResult(SongPassageStatus.FINISHED, true), result)
+                assertEquals(60_000L, session.snapshot().positionMillis)
+            }
         }
+    }
+
+    @Test fun deferredCompletionRestoreStartsOnlyAfterItsPlayCommandAndContinuesPlaying() = runBlocking {
+        val clock = Clock()
+        // Completion already paused the originally playing song before this transport admits it.
+        val session = Session(clock).apply {
+            enableTrackSelection(prepare = false, originallyPlaying = false)
+        }
+        val result = SpotifySongPassageController(session, clock).play(
+            selectedRequest.copy(keepOriginalPaused = true, deferOriginalRestore = true))
+        val deferred = requireNotNull(result.deferredRestore)
+        assertEquals(selectedUri, session.snapshot().mediaId)
+        assertEquals(PassagePlayback.PAUSED, session.snapshot().playback)
+        assertFalse(session.commands.any { it == "playTrack:$originalUri" })
+
+        var handoffs = 0
+        assertTrue(SpotifyDeferredSongRestorer(session, clock).restoreAndPlay(deferred) {
+            handoffs++
+            assertEquals("playTrackAt:$originalUri:60000", session.commands.last())
+        })
+
+        assertEquals(1, handoffs)
+        assertEquals(listOf("playTrackAt:$selectedUri:45000", "pause",
+            "playTrackAt:$originalUri:60000"), session.commands)
+        assertEquals(originalUri, session.snapshot().mediaId)
+        assertEquals(60_000L, session.snapshot().positionMillis)
+        assertEquals(PassagePlayback.PLAYING, session.snapshot().playback)
+    }
+
+    @Test fun positionedCompletionLoadReleasesFocusOnlyAfterItsSingleContinuousStart() = runBlocking {
+        val clock = Clock()
+        val session = Session(clock).apply {
+            enableTrackSelection(prepare = false, originallyPlaying = false)
+        }
+        var armed = false
+        var released = false
+        val result = SpotifySongPassageController(session, clock,
+            onEntranceStarting = {
+                armed = true
+                assertFalse(session.commands.any { it.startsWith("playTrackAt:") })
+            },
+            onEntranceReady = {
+                released = true
+                assertTrue(armed)
+                assertEquals("playTrackAt:$selectedUri:45000", session.commands.last())
+                assertEquals(PassagePlayback.PLAYING, session.snapshot().playback)
+            }).play(selectedRequest.copy(keepOriginalPaused = true, deferOriginalRestore = true))
+
+        assertEquals(SongPassageStatus.FINISHED, result.status)
+        assertTrue(armed)
+        assertTrue(released)
+        assertEquals(1, session.commands.count { it.startsWith("playTrackAt:") })
+        assertFalse(session.commands.any { it == "play" })
     }
 
     @Test fun songPausedOnlyForTheReflectionResumesAfterThePassage() = runBlocking {
@@ -1494,14 +1562,14 @@ class SpotifySongPassageTest {
         }
     }
 
-    @Test fun speechFocusHandoffOccursOnlyAfterPausedBaselineAndConfirmedEntranceSeek() = runBlocking {
+    @Test fun speechFocusHandoffOccursAfterTheDeliberatePlayCommand() = runBlocking {
         val clock = Clock()
         val session = Session(clock).apply { current = current.copy(playback = PassagePlayback.PAUSED, canPlay = true, canPause = false) }
         var handoffs = 0
         val controller = SpotifySongPassageController(session, clock, onEntranceReady = {
             handoffs++
-            assertEquals(listOf("pause", "seek:5000"), session.commands)
-            assertEquals(PassagePlayback.PAUSED, session.snapshot().playback)
+            assertEquals(listOf("pause", "seek:5000", "play"), session.commands)
+            assertEquals(PassagePlayback.PLAYING, session.snapshot().playback)
             assertEquals(5_000L, session.snapshot().positionMillis)
         }, quiescePausedBeforeEntry = true)
         assertEquals(SongPassageResult(SongPassageStatus.FINISHED, true), controller.play(request))
@@ -1555,6 +1623,20 @@ class SpotifySongPassageTest {
         assertEquals("Late playback after an acknowledged pause needs another targeted pause.", SpotifyLoadAction.PAUSE_TARGET,
             pending.observe(selectedUri, false, 300L, 400L))
         assertEquals(SpotifyLoadAction.RELEASE, pending.observe(selectedUri, true, 300L, 400L))
+    }
+
+    @Test fun continuousPositionedLoadIsNotPausedUnlessItsOwnerCancels() {
+        val pending = SpotifyPendingTrackLoad(selectedUri, originalUri, 60_000L, 100L,
+            targetPosition = 45_000L, keepPlaying = true)
+        assertEquals(SpotifyLoadAction.RELEASE,
+            pending.observe(selectedUri, paused = false, position = 45_100L, now = 200L,
+                verifiedEntrance = true))
+
+        val cancelled = SpotifyPendingTrackLoad(selectedUri, originalUri, 60_000L, 100L,
+            targetPosition = 45_000L, keepPlaying = true).apply { this.cancelled = true }
+        assertEquals(SpotifyLoadAction.PAUSE_TARGET,
+            cancelled.observe(selectedUri, paused = false, position = 45_100L, now = 200L,
+                verifiedEntrance = true))
     }
 
     @Test fun officialLateLoadNeverPausesAnotherTrackOrOverridesUserSeekOrResume() {
@@ -1777,6 +1859,7 @@ class SpotifySongPassageTest {
             assertTrue(completion.begin())
             val passage = SpotifySongPassageController(session, clock,
                 onEntranceReady = { completion.releaseForPassage() },
+                onEntranceStarting = { completion.expectPassagePlayback() },
                 quiescePausedBeforeEntry = true, diagnosticObserver = { diagnostics += it },
                 onAudibleTrackLoad = { completion.expectPassageLoad() },
                 onAudibleTrackContained = { if (reholdAfterLoad) completion.reholdAfterPassageLoad() })
@@ -1805,7 +1888,8 @@ class SpotifySongPassageTest {
         assertEquals("The shared pause was released once, at the entrance", 1, fixture.releases)
         assertEquals(listOf(CompletionAudioSession.Event.PAUSE_HELD,
             CompletionAudioSession.Event.PASSAGE_LOADING, CompletionAudioSession.Event.FOCUS_TO_PASSAGE,
-            CompletionAudioSession.Event.PAUSE_REHELD, CompletionAudioSession.Event.PASSAGE_READY), fixture.events)
+            CompletionAudioSession.Event.PAUSE_REHELD, CompletionAudioSession.Event.PASSAGE_STARTING,
+            CompletionAudioSession.Event.PASSAGE_READY), fixture.events)
         fixture.completion.finish()
         assertEquals(1, fixture.releases)
         assertEquals(originalUri, session.snapshot().mediaId)

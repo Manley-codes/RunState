@@ -51,7 +51,9 @@ internal data class SongPassageRequest(
      */
     val resumePausedOriginal: Boolean = false,
     /** Run completion restores the original song paused until the runner saves the activity. */
-    val keepOriginalPaused: Boolean = false
+    val keepOriginalPaused: Boolean = false,
+    /** A switched song remains paused until Save can restore the originally playing recording. */
+    val deferOriginalRestore: Boolean = false
 ) {
     init {
         require(trackTitle.isNotBlank() && artistName.isNotBlank())
@@ -59,11 +61,20 @@ internal data class SongPassageRequest(
         require(spotifyMediaId == null || spotifyMediaId.isNotBlank())
         require(observedDurationMillis == null || observedDurationMillis in 1_000..MAX_TRACK_MILLIS)
         require(!allowTrackSwitch || canonicalSpotifyTrackUri(spotifyMediaId) != null && observedDurationMillis != null)
+        require(!deferOriginalRestore || keepOriginalPaused)
     }
 }
 
 internal enum class SongPassageStatus { FINISHED, UNAVAILABLE, INTERRUPTED, FAILED }
-internal data class SongPassageResult(val status: SongPassageStatus, val playbackRestored: Boolean = false)
+internal data class DeferredSongPassageRestore(
+    val original: SongPassageSnapshot,
+    val pausedSelection: SongPassageSnapshot
+)
+internal data class SongPassageResult(
+    val status: SongPassageStatus,
+    val playbackRestored: Boolean = false,
+    val deferredRestore: DeferredSongPassageRestore? = null
+)
 internal enum class PassagePlayback { PLAYING, PAUSED, OTHER }
 
 /** Optional test diagnostics contain enums and bounded timing differences only, never media identity. */
@@ -126,6 +137,8 @@ internal interface SongPassageSession {
     /** True means a supported command was dispatched, not that the requested song is loaded. */
     fun prepareFromTrackUri(uri: String): Boolean = false
     fun playFromTrackUri(uri: String): Boolean = false
+    /** Start a different recording at a deliberate position without a load-pause-play cycle. */
+    fun playFromTrackUriAtPosition(uri: String, positionMillis: Long): Boolean = false
     /** Best-effort cancellation of our pending selection; a foreign player can ignore this request. */
     fun cancelPendingTrackLoad() { pause() }
     /** Release a transport lease only after bounded containment of an outstanding load. */
@@ -154,7 +167,10 @@ private object RealPassageClock : PassageClock {
 internal class SpotifySongPassageController(
     private val session: SongPassageSession,
     private val clock: PassageClock = RealPassageClock,
+    /** Releases the retained pause only after the chosen player's play command is dispatched. */
     private val onEntranceReady: () -> Unit = {},
+    /** Arms the completion for the chosen player's focus request while retaining its pause. */
+    private val onEntranceStarting: () -> Unit = {},
     private val quiescePausedBeforeEntry: Boolean = false,
     /** Called just before the chosen song is started audibly to load it; its player then takes focus. */
     private val onAudibleTrackLoad: () -> Unit = {},
@@ -255,6 +271,7 @@ internal class SpotifySongPassageController(
                 session.pause()
                 await(current) { it.playback == PassagePlayback.PAUSED }
             }
+            var directPlaying: SongPassageSnapshot? = null
             if (maySwitch) {
                 val beforeLoad = checked(current)
                 if (beforeLoad.playback != PassagePlayback.PAUSED ||
@@ -262,49 +279,58 @@ internal class SpotifySongPassageController(
                     throw PassageInterrupted(SongPassageReason.POSITION_DRIFT)
                 val expected = beforeLoad.copy(mediaId = request.spotifyMediaId, title = request.trackTitle,
                     artist = request.artistName, durationMillis = targetDuration, positionMillis = 0L)
-                loadTrack(current, beforeLoad, expected, SongPassageStage.TRACK_LOAD)
                 current.switchedTrack = true
-                // An audible load is paused again at the song's start. The shared speech pause may take
-                // its hold back until the entrance; if that ends the completion, the next check stops us.
-                if (!beforeLoad.canPrepareTrack) onAudibleTrackContained()
+                if (request.deferOriginalRestore && !beforeLoad.canPrepareTrack) {
+                    directPlaying = startSwitchedPassage(current, beforeLoad, expected,
+                        request.startPositionMillis)
+                } else {
+                    loadTrack(current, beforeLoad, expected, SongPassageStage.TRACK_LOAD)
+                    // An audible load is paused again at the song's start. The shared speech pause may take
+                    // its hold back until the entrance; if that ends the completion, the next check stops us.
+                    if (!beforeLoad.canPrepareTrack) onAudibleTrackContained()
+                }
             }
-            var paused = checked(current)
-            if (paused.playback != PassagePlayback.PAUSED || !paused.canSeek || !paused.canPlay) {
-                throw PassageInterrupted(if (paused.playback != PassagePlayback.PAUSED)
-                    SongPassageReason.PLAYBACK_CHANGED else SongPassageReason.CAPABILITY_CHANGED)
-            }
-            enter(current, SongPassageStage.ENTRANCE_SEEK, request.startPositionMillis)
-            current.changedPlayback = true
-            session.seekTo(request.startPositionMillis)
-            paused = await(current) { it.playback == PassagePlayback.PAUSED &&
-                abs(it.positionMillis - request.startPositionMillis) <= POSITION_TOLERANCE }
-            // A tolerated early seek must not consume the last words of the requested window.
-            // At the maximum clip length there is no room to start early: correct once while
-            // still silent, then refuse an entrance that cannot reach the end within our budget.
             val endPositionMillis = request.startPositionMillis + request.durationMillis
-            if (endPositionMillis - paused.positionMillis > MAX_PLAYING_MILLIS) {
+            val playing = if (directPlaying != null) directPlaying else {
+                var paused = checked(current)
+                if (paused.playback != PassagePlayback.PAUSED || !paused.canSeek || !paused.canPlay) {
+                    throw PassageInterrupted(if (paused.playback != PassagePlayback.PAUSED)
+                        SongPassageReason.PLAYBACK_CHANGED else SongPassageReason.CAPABILITY_CHANGED)
+                }
+                enter(current, SongPassageStage.ENTRANCE_SEEK, request.startPositionMillis)
+                current.changedPlayback = true
                 session.seekTo(request.startPositionMillis)
                 paused = await(current) { it.playback == PassagePlayback.PAUSED &&
-                    abs(it.positionMillis - request.startPositionMillis) <= POSITION_TOLERANCE &&
-                    endPositionMillis - it.positionMillis <= MAX_PLAYING_MILLIS }
+                    abs(it.positionMillis - request.startPositionMillis) <= POSITION_TOLERANCE }
+                // A tolerated early seek must not consume the last words of the requested window.
+                // At the maximum clip length there is no room to start early: correct once while
+                // still silent, then refuse an entrance that cannot reach the end within our budget.
+                if (endPositionMillis - paused.positionMillis > MAX_PLAYING_MILLIS) {
+                    session.seekTo(request.startPositionMillis)
+                    paused = await(current) { it.playback == PassagePlayback.PAUSED &&
+                        abs(it.positionMillis - request.startPositionMillis) <= POSITION_TOLERANCE &&
+                        endPositionMillis - it.positionMillis <= MAX_PLAYING_MILLIS }
+                }
+                current.entrancePositionError = paused.positionMillis - request.startPositionMillis
+                if (!paused.canPlay) throw PassageInterrupted(SongPassageReason.CAPABILITY_CHANGED)
+                checked(current)
+                // Retain focus through the command itself. Abandoning it first can let Spotify resume
+                // a paused recording for a frame before RunState dispatches the deliberate entrance.
+                onEntranceStarting()
+                coroutineContext.ensureActive()
+                if (current.stopped || owner !== current) throw PassageInterrupted(SongPassageReason.STOPPED)
+                current.expectedPosition = request.startPositionMillis
+                current.expectedAt = clock.nowMillis()
+                current.expectsPlaying = true
+                current.pendingPlay = true
+                enter(current, SongPassageStage.ENTRANCE_PLAY)
+                session.play()
+                onEntranceReady()
+                await(current) { it.playback == PassagePlayback.PLAYING &&
+                    hasFreshPlaybackReport(current, it) }.also {
+                    if (!isConfirmedPlay(current, it)) throw PassageInterrupted(playbackFailure(it))
+                }
             }
-            current.entrancePositionError = paused.positionMillis - request.startPositionMillis
-            if (!paused.canPlay) throw PassageInterrupted(SongPassageReason.CAPABILITY_CHANGED)
-            checked(current)
-            // The speech platform retains focus while this exact recording is loaded/paused
-            // and sought. Release only at the deliberate entrance, not before our baseline.
-            onEntranceReady()
-            coroutineContext.ensureActive()
-            if (current.stopped || owner !== current) throw PassageInterrupted(SongPassageReason.STOPPED)
-            current.expectedPosition = request.startPositionMillis
-            current.expectedAt = clock.nowMillis()
-            current.expectsPlaying = true
-            current.pendingPlay = true
-            enter(current, SongPassageStage.ENTRANCE_PLAY)
-            session.play()
-            val playing = await(current) { it.playback == PassagePlayback.PLAYING &&
-                hasFreshPlaybackReport(current, it) }
-            if (!isConfirmedPlay(current, playing)) throw PassageInterrupted(playbackFailure(playing))
             current.pendingPlay = false
             current.expectedPosition = playing.positionMillis
             current.expectedAt = clock.nowMillis()
@@ -355,6 +381,17 @@ internal class SpotifySongPassageController(
             current.expectedPosition = ended.positionMillis
             val rest = pauseBeforeMusicReturns && restoreTarget.playback == PassagePlayback.PLAYING
             waitBeforeRestore(current, endPositionMillis, rest)
+            // Spotify App Remote cannot silently load another recording. During run completion,
+            // leave the finished excerpt paused and restore the originally playing song only when
+            // Save Activity deliberately returns playback. This removes the audible load-and-pause
+            // fragment that otherwise occurs before the runner saves.
+            if (request.deferOriginalRestore && current.switchedTrack) {
+                val pausedSelection = checked(current)
+                completed = true
+                report(current, SongPassageReason.FINISHED)
+                return SongPassageResult(SongPassageStatus.FINISHED,
+                    deferredRestore = DeferredSongPassageRestore(initial, pausedSelection))
+            }
             restoreOriginal(current, restoreTarget)
             completed = true
             report(current, SongPassageReason.FINISHED)
@@ -431,6 +468,69 @@ internal class SpotifySongPassageController(
             }
             if (owner === current) owner = null
         }
+    }
+
+    /** Completion-only fallback: start the selected recording once and seek it without pausing. */
+    private suspend fun startSwitchedPassage(current: Owner, before: SongPassageSnapshot,
+        expected: SongPassageSnapshot, positionMillis: Long): SongPassageSnapshot {
+        val uri = canonicalSpotifyTrackUri(expected.mediaId)
+            ?: throw PassageInterrupted(SongPassageReason.TRACK_LOAD_UNSUPPORTED)
+        enter(current, SongPassageStage.TRACK_LOAD, positionMillis)
+        current.initial = expected.copy(positionMillis = positionMillis)
+        current.changedPlayback = true
+        current.pendingPlay = true
+        current.expectsPlaying = true
+        current.expectedPosition = positionMillis
+        current.expectedAt = clock.nowMillis()
+        current.loadingFrom = before
+        onEntranceStarting()
+        coroutineContext.ensureActive()
+        if (current.stopped || owner !== current) throw PassageInterrupted(SongPassageReason.STOPPED)
+        enter(current, SongPassageStage.ENTRANCE_PLAY, positionMillis)
+        if (!session.playFromTrackUriAtPosition(uri, positionMillis))
+            throw PassageInterrupted(SongPassageReason.TRACK_LOAD_UNSUPPORTED)
+        current.expectedAt = clock.nowMillis()
+        onEntranceReady()
+        val until = clock.nowMillis() + TRACK_LOAD_TIMEOUT_MILLIS
+        do {
+            coroutineContext.ensureActive()
+            if (current.stopped || owner !== current) throw PassageInterrupted(SongPassageReason.STOPPED)
+            val snapshot = session.snapshot()
+            if (snapshot != null) {
+                sampleDiagnostic(current, snapshot)
+                if (snapshot.sourcePackage != SPOTIFY_PACKAGE || snapshot.sessionKey != before.sessionKey)
+                    throw PassageInterrupted(identityFailure(before, snapshot))
+                if (snapshot.mediaId == expected.mediaId) {
+                    if (snapshot.title.isNullOrBlank() || snapshot.artist.isNullOrBlank() ||
+                        snapshot.durationMillis == 0L || snapshot.positionMillis < 0L) {
+                        clock.waitMillis(POLL_MILLIS)
+                        continue
+                    }
+                    if (!expected.title?.trim().equals(snapshot.title?.trim(), ignoreCase = true) ||
+                        !expected.artist?.trim().equals(snapshot.artist?.trim(), ignoreCase = true))
+                        throw PassageInterrupted(identityFailure(expected, snapshot))
+                    if (!sameSpotifyRecordingDuration(expected.durationMillis, snapshot.durationMillis, expected.mediaId))
+                        throw PassageInterrupted(SongPassageReason.DURATION_CHANGED)
+                    current.initial = expected.copy(title = snapshot.title, artist = snapshot.artist,
+                        positionMillis = positionMillis)
+                    current.loadingFrom = null
+                    if (snapshot.playback == PassagePlayback.PLAYING && isConfirmedPlay(current, snapshot)) {
+                        if (!snapshot.canSeek) throw PassageInterrupted(SongPassageReason.CAPABILITY_CHANGED)
+                        current.entrancePositionError = snapshot.positionMillis - positionMillis
+                        return snapshot
+                    }
+                    if (snapshot.playback == PassagePlayback.PAUSED)
+                        throw PassageInterrupted(SongPassageReason.PLAYBACK_CHANGED)
+                } else if (!sameRecording(before, snapshot)) {
+                    throw PassageInterrupted(identityFailure(before, snapshot))
+                } else if (snapshot.playback != PassagePlayback.PAUSED ||
+                    abs(snapshot.positionMillis - before.positionMillis) > POSITION_TOLERANCE) {
+                    throw PassageInterrupted(playbackFailure(snapshot))
+                }
+            }
+            clock.waitMillis(POLL_MILLIS)
+        } while (clock.nowMillis() < until)
+        throw PassageInterrupted(SongPassageReason.TRACK_LOAD_TIMEOUT)
     }
 
     /** Loading is a request, not proof. Only the exact requested recording can acquire ownership. */
@@ -730,6 +830,92 @@ internal class SpotifySongPassageController(
     }
 }
 
+/** Restores a deferred run-completion song only after Save Activity asks music to continue. */
+internal class SpotifyDeferredSongRestorer(
+    private val session: SongPassageSession,
+    private val clock: PassageClock = RealPassageClock
+) {
+    suspend fun restoreAndPlay(
+        restore: DeferredSongPassageRestore,
+        onPlaybackCommand: () -> Unit
+    ): Boolean {
+        val originalUri = canonicalSpotifyTrackUri(restore.original.mediaId) ?: return false
+        val admitted = try { session.snapshot() } catch (_: RuntimeException) { null } ?: return false
+        if (!samePausedRecording(admitted, restore.pausedSelection) || !admitted.canPlayTrack) return false
+        var commandSent = false
+        var expectedPosition = restore.original.positionMillis
+        var expectedAt = clock.nowMillis()
+        return try {
+            if (!session.playFromTrackUriAtPosition(originalUri, restore.original.positionMillis)) return false
+            commandSent = true
+            expectedAt = clock.nowMillis()
+            // The play request now owns the handoff. Releasing focus before this dispatch is what
+            // allowed the old paused track to flicker at the excerpt entrance.
+            onPlaybackCommand()
+            val loaded = await(RESTORE_LOAD_TIMEOUT_MILLIS) { snapshot ->
+                when {
+                    sameRecording(snapshot, restore.original) && snapshot.playback == PassagePlayback.PLAYING -> {
+                        val elapsed = (clock.nowMillis() - expectedAt).coerceAtLeast(0L)
+                        snapshot.positionMillis >= restore.original.positionMillis - POSITION_TOLERANCE &&
+                            snapshot.positionMillis <= restore.original.positionMillis + elapsed + POSITION_TOLERANCE
+                    }
+                    samePausedRecording(snapshot, restore.pausedSelection) -> false
+                    else -> throw RestoreInterrupted()
+                }
+            }
+            if (loaded.playback != PassagePlayback.PLAYING) throw RestoreInterrupted()
+            true
+        } catch (cancelled: CancellationException) {
+            containOwnedPlayback(restore.original, commandSent, expectedPosition, expectedAt)
+            throw cancelled
+        } catch (_: RuntimeException) {
+            containOwnedPlayback(restore.original, commandSent, expectedPosition, expectedAt)
+            false
+        }
+    }
+
+    private suspend fun await(timeoutMillis: Long, accepted: (SongPassageSnapshot) -> Boolean): SongPassageSnapshot {
+        val until = clock.nowMillis() + timeoutMillis
+        do {
+            coroutineContext.ensureActive()
+            val snapshot = session.snapshot() ?: throw RestoreInterrupted()
+            if (accepted(snapshot)) return snapshot
+            clock.waitMillis(POLL_MILLIS)
+        } while (clock.nowMillis() < until)
+        throw RestoreInterrupted()
+    }
+
+    private fun containOwnedPlayback(original: SongPassageSnapshot, commandSent: Boolean,
+        expectedPosition: Long, expectedAt: Long) {
+        if (!commandSent) return
+        try {
+            val snapshot = session.snapshot() ?: return
+            val elapsed = (clock.nowMillis() - expectedAt).coerceAtLeast(0L)
+            if (sameRecording(snapshot, original) && snapshot.playback == PassagePlayback.PLAYING &&
+                kotlin.math.abs(snapshot.positionMillis - expectedPosition - elapsed) <= POSITION_TOLERANCE) {
+                session.pause()
+            }
+        } catch (_: RuntimeException) { }
+    }
+
+    private fun samePausedRecording(actual: SongPassageSnapshot, expected: SongPassageSnapshot): Boolean =
+        actual.playback == PassagePlayback.PAUSED && sameRecording(actual, expected) &&
+            kotlin.math.abs(actual.positionMillis - expected.positionMillis) <= POSITION_TOLERANCE
+
+    private fun sameRecording(actual: SongPassageSnapshot, expected: SongPassageSnapshot): Boolean =
+        actual.sessionKey == expected.sessionKey && actual.sourcePackage == expected.sourcePackage &&
+            actual.mediaId == expected.mediaId && actual.title == expected.title && actual.artist == expected.artist &&
+            sameSpotifyRecordingDuration(actual.durationMillis, expected.durationMillis, actual.mediaId)
+
+    private class RestoreInterrupted : RuntimeException()
+
+    private companion object {
+        const val POSITION_TOLERANCE = 1_500L
+        const val RESTORE_LOAD_TIMEOUT_MILLIS = 5_000L
+        const val POLL_MILLIS = 100L
+    }
+}
+
 /** Uses the user's existing system grant. No Spotify SDK/key, notification text, or audio capture. */
 internal class AndroidSpotifyPassageSession(context: Context) : SongPassageSession {
     private val appContext = context.applicationContext
@@ -817,5 +1003,21 @@ internal class AndroidSpotifyPassageSession(context: Context) : SongPassageSessi
             }
             else -> false
         }
+    }
+    override fun playFromTrackUriAtPosition(uri: String, positionMillis: Long): Boolean {
+        require(canonicalSpotifyTrackUri(uri) != null && positionMillis >= 0L)
+        val transport = transport()
+        val actions = checkNotNull(controller()?.playbackState).actions
+        val sent = when {
+            actions and PlaybackState.ACTION_PLAY_FROM_MEDIA_ID != 0L -> {
+                transport.playFromMediaId(uri, null); true
+            }
+            actions and PlaybackState.ACTION_PLAY_FROM_URI != 0L -> {
+                transport.playFromUri(Uri.parse(uri), null); true
+            }
+            else -> false
+        }
+        if (sent) transport.seekTo(positionMillis)
+        return sent
     }
 }
