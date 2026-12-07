@@ -24,6 +24,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runstate.mobile.data.local.RunLocationPointEntity
 import com.runstate.mobile.data.local.TelemetryCoverage
+import com.runstate.mobile.location.GpsMapCoordinate
+import com.runstate.mobile.location.GpsMapEvidence
+import com.runstate.mobile.trails.RecordedRouteAnalyzer
+import com.runstate.mobile.trails.RecordedRouteLocation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -39,9 +46,51 @@ internal data class GpsRoutePreviewData(
     val acceptedPointCount: Int,
     val measuredSegmentCount: Int,
     val normalizedWidth: Double,
-    val normalizedHeight: Double
+    val normalizedHeight: Double,
+    /** Present only in the owner trial; exact coordinates remain local map-overlay evidence. */
+    val mapEvidence: GpsMapEvidence? = null,
+    val routeLocation: RecordedRouteLocation? = null
 ) {
     val hasMeasuredMovement: Boolean get() = measuredSegmentCount > 0
+}
+
+/** Builds the existing offline trace first; a public-data failure never hides that trace. */
+internal suspend fun recordedRouteDetailsFor(
+    runId: String,
+    points: List<RunLocationPointEntity>,
+    analyzer: RecordedRouteAnalyzer? = null
+): GpsRoutePreviewData {
+    val preview = withContext(Dispatchers.Default) { gpsRoutePreviewFor(runId, points) }
+    if (analyzer == null) return preview
+    val evidence = withContext(Dispatchers.Default) { recordedRouteMapEvidenceFor(runId, points) }
+    val location = try {
+        analyzer.analyze(points)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        RecordedRouteLocation.Unmatched(
+            RecordedRouteLocation.Reason.NO_CONFIDENT_TRAIL,
+            publicDataUnavailable = true
+        )
+    }
+    return preview.copy(mapEvidence = evidence, routeLocation = location)
+}
+
+internal fun recordedRouteMapEvidenceFor(
+    runId: String,
+    points: List<RunLocationPointEntity>
+): GpsMapEvidence {
+    require(points.all { it.runId == runId }) { "GPS points must belong to the displayed run." }
+    require(points.map { it.sequenceNumber }.toSet().size == points.size) {
+        "GPS point sequence numbers must be unique."
+    }
+    val sections = mutableListOf<MutableList<GpsMapCoordinate>>()
+    points.sortedBy { it.sequenceNumber }.filter { it.acceptedForDistance }.forEachIndexed { index, point ->
+        val coordinate = GpsMapCoordinate(point.latitude, point.longitude)
+        if (index == 0 || point.segmentDistanceMeters == null) sections += mutableListOf(coordinate)
+        else sections.last() += coordinate
+    }
+    return GpsMapEvidence(runId = runId, isGpsRun = true, sections = sections.map { it.toList() })
 }
 
 /**
@@ -207,6 +256,111 @@ internal fun GpsRoutePreview(
                 lineHeight = 17.sp,
                 modifier = Modifier.padding(top = 6.dp)
             )
+        }
+    }
+}
+
+internal const val RECORDED_ROUTE_LOCATION_TAG = "recordedRouteLocation"
+
+/** Owner-trial detail: named public geometry plus the exact local trace on street context. */
+@Composable
+internal fun RecordedRouteDetails(
+    data: GpsRoutePreviewData,
+    modifier: Modifier = Modifier,
+    coverage: TelemetryCoverage? = TelemetryCoverage.PARTIAL
+) {
+    Column(modifier.fillMaxWidth()) {
+        data.routeLocation?.let { location ->
+            RecordedRouteLocationSummary(location, Modifier.padding(bottom = 12.dp))
+        }
+        val evidence = data.mapEvidence
+        if (evidence != null && evidence.sections.any { it.isNotEmpty() }) {
+            Column(
+                Modifier.fillMaxWidth().background(CompletionSurfaceTop, RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+            ) {
+                Text("EXACT RECORDED ROUTE", color = CompletionMutedInk, fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                Text("The line is RunState’s accepted GPS trace. Streets provide map context; " +
+                    "they do not decide the trail match.", color = CompletionStrongInk,
+                    fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 5.dp))
+                RecordedRunMap(evidence, Modifier.fillMaxWidth().height(320.dp).padding(top = 8.dp),
+                    enableNativeMap = true)
+                Text("Street tiles request the viewed map area. The saved coordinates and route line " +
+                    "are drawn locally and are not included in those requests.",
+                    color = CompletionMutedInk, fontSize = 10.sp, lineHeight = 15.sp,
+                    modifier = Modifier.padding(top = 5.dp))
+            }
+        } else {
+            GpsRoutePreview(data, coverage = coverage)
+        }
+    }
+}
+
+@Composable
+private fun RecordedRouteLocationSummary(
+    location: RecordedRouteLocation,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier.fillMaxWidth().testTag(RECORDED_ROUTE_LOCATION_TAG)
+            .background(Color(0xFFF0F4E9), RoundedCornerShape(12.dp)).padding(14.dp)
+    ) {
+        when (location) {
+            is RecordedRouteLocation.Matched -> {
+                val match = location.trail
+                Text("AUTOMATIC TRAIL MATCH", color = CompletionGreen, fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                Text(match.name, color = CompletionStrongInk, fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold, lineHeight = 23.sp,
+                    modifier = Modifier.padding(top = 5.dp))
+                if (match.placeLabel.isNotBlank()) Text(match.placeLabel, color = CompletionMutedInk,
+                    fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                Text(
+                    "${match.confidence.label} · ${match.routeCoveragePercent}% of sampled route points " +
+                        "near the public trail line · typical offset ${match.medianDistanceMeters} m",
+                    color = CompletionStrongInk, fontSize = 12.sp, lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+                if (match.ambiguous) Text(
+                    "Similar trail lines overlap here, so RunState keeps this as a possible match.",
+                    color = CompletionMutedInk, fontSize = 11.sp, lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = 5.dp)
+                )
+                if (match.sourceName.isNotBlank()) Text("Public trail source · ${match.sourceName}",
+                    color = CompletionMutedInk, fontSize = 10.sp, lineHeight = 15.sp,
+                    modifier = Modifier.padding(top = 7.dp))
+                Text("Matched on this phone. Only a rounded nearby search point—not the recorded " +
+                    "route—was used to find public trail lines.", color = CompletionMutedInk,
+                    fontSize = 10.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 5.dp))
+            }
+            is RecordedRouteLocation.Nearby -> {
+                Text("NEARBY RUNNING AREA", color = CompletionGreen, fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                Text("Near ${location.name}", color = CompletionStrongInk, fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
+                if (location.placeLabel.isNotBlank()) Text(location.placeLabel, color = CompletionMutedInk,
+                    fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                Text("The trace came within ${location.distanceMeters} m, but it did not overlap enough " +
+                    "named public geometry to call this your trail.", color = CompletionStrongInk,
+                    fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 7.dp))
+            }
+            is RecordedRouteLocation.Unmatched -> {
+                val insufficient = location.reason == RecordedRouteLocation.Reason.INSUFFICIENT_GPS
+                Text(if (insufficient) "TRAIL MATCH · NEEDS MORE GPS" else "NO CONFIDENT TRAIL MATCH",
+                    color = CompletionMutedInk, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.1.sp)
+                Text(if (insufficient) "RunState needs at least 120 m of measured movement and four " +
+                    "accepted GPS points." else "The recorded trace did not overlap one named public " +
+                    "trail strongly enough to label it honestly.", color = CompletionStrongInk,
+                    fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 6.dp))
+                if (location.publicDataUnavailable) Text("The public trail lookup was unavailable; " +
+                    "open this run later to retry.", color = CompletionMutedInk, fontSize = 11.sp,
+                    lineHeight = 17.sp, modifier = Modifier.padding(top = 5.dp))
+                else if (location.publicDataLimited) Text("The public source reported more nearby " +
+                    "results than this first trial checks.", color = CompletionMutedInk,
+                    fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 5.dp))
+            }
         }
     }
 }

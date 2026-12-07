@@ -8940,3 +8940,24 @@ Note: `Runner.getCity()/getState()` exist (added June 26).
 - Explain Java/OOP concepts as you build (value object, nullable Double, setObject vs setDouble, etc.)
 - Present options with a recommendation; user decides before code is written
 - Flag when it's a good time to commit
+## December 7, 2026 — automatic trail / exact saved-route foundation (owner build, not installed)
+
+Manley authorized implementation while leaving for a run with the phone disconnected. The prior
+installed build already preserves accepted GPS points, so that run can be analyzed after the next
+in-place update.
+
+Owner recap and expanded Activity rows now load a bounded recorded-route analysis. The exact saved
+sections render against the existing OpenFreeMap street context and frame the completed route;
+unrecorded gaps remain open. The analyzer sends only a two-decimal rounded nearby point to the
+existing USGS trail discovery source, then compares returned public lines with at most 180 sampled
+run points locally. Results distinguish Strong, Possible, Nearby area, insufficient GPS and no
+confident match, including source/coverage/typical offset and privacy wording. Similar overlapping
+trail candidates are downgraded, and center-only catalog records cannot become trail claims.
+
+This is deliberately not persisted and does not replace a manual route label or enter RunStyle.
+The owner checklist labels a detection as trial-only/not-yet-used. Real-route review comes first; a
+later durable automatic identity should require demonstrated strong matches and explicit
+provenance. No database migration, Setting, backend, provider key or public preview change.
+Verification: `:app:testDebugUnitTest`, `:app:compileDebugKotlin
+:app:compileDebugAndroidTestKotlin` and three isolated emulator wording checks pass. Physical
+install/live-source review awaits Manley’s return.

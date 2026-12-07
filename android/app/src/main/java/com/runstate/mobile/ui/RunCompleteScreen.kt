@@ -579,7 +579,8 @@ internal fun RunActivityRecapScreen(
                     lineHeight = 19.sp) }
                 if (item.isGpsRun) {
                     when (route) {
-                        is HistoryRouteDisplay.Ready -> GpsRoutePreview(route.data, coverage = item.telemetryCoverage)
+                        is HistoryRouteDisplay.Ready -> RecordedRouteDetails(route.data,
+                            coverage = item.telemetryCoverage)
                         HistoryRouteDisplay.Failed -> Text("The recorded path couldn’t load. Your activity is saved.",
                             color = CompletionMutedInk, fontSize = 13.sp, lineHeight = 19.sp)
                         HistoryRouteDisplay.Loading, null -> Text("Loading your recorded path…",

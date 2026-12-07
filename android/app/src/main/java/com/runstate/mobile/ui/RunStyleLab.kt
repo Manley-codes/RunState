@@ -34,6 +34,7 @@ import com.runstate.mobile.runstyle.RunStyleInput
 import com.runstate.mobile.runstyle.RunStyleReport
 import com.runstate.mobile.runstyle.RunStyleRunEvaluation
 import com.runstate.mobile.runstyle.RunStyleStage
+import com.runstate.mobile.trails.RecordedRouteLocation
 
 internal const val RUNSTYLE_LAB_TAG = "runStyleLab"
 internal const val RUNSTYLE_CHECKLIST_TAG_PREFIX = "runStyleChecklist:"
@@ -136,8 +137,10 @@ internal fun RunStyleCharacteristicsChecklist(
     onEditEnergy: () -> Unit,
     onEditEffort: () -> Unit,
     onEditCompany: () -> Unit,
+    detectedRoute: RecordedRouteLocation? = null,
     modifier: Modifier = Modifier
 ) {
+    val detectedTrail = (detectedRoute as? RecordedRouteLocation.Matched)?.trail
     val shape = RoundedCornerShape(16.dp)
     Column(modifier.fillMaxWidth().testTag(RUNSTYLE_CHECKLIST_TAG_PREFIX + item.runId)
         .background(Color.White.copy(alpha = 0.07f), shape)
@@ -154,8 +157,9 @@ internal fun RunStyleCharacteristicsChecklist(
                 item.telemetryCoverage == TelemetryCoverage.COMPLETE)
         CharacteristicRow("Run intention", item.runIntention?.trialLabel() ?: "Missing · next run",
             item.runIntention != null)
-        CharacteristicRow("Route name", item.routeLabel ?: "Missing · choose before the next run",
-            !item.routeLabel.isNullOrBlank())
+        CharacteristicRow("Route name", item.routeLabel ?: detectedTrail?.let {
+            "${it.confidence.label}: ${it.name} · trial only, not used yet"
+        } ?: "Missing · choose before the next run", !item.routeLabel.isNullOrBlank())
         CharacteristicRow("Starting Energy", item.preRunEnergy?.name?.lowercase()?.replaceFirstChar { it.uppercase() }
             ?: "Missing · cannot add later", item.preRunEnergy != null)
         CharacteristicRow("Finish Energy", item.energy.trialEnergyLabel(), item.energy.isTrialEnergy(),

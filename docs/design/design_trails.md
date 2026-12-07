@@ -82,3 +82,34 @@ explain approximate area/photo requests and the default-maps handoff.
 
 Coverage, more scenic licensed photos and exact entrances can expand later. One remote photo
 (Jacksonville–Baldwin) returned 429 during source verification; unavailable images fall back to maps.
+## December 7, 2026 — owner-only automatic route location foundation
+
+The field-trial build can now analyze any saved GPS run retrospectively. This matters because the
+phone does not need the new APK during the run: the durable accepted GPS points are the evidence,
+and recap/History performs the new work after installation.
+
+- Exact location and trail identity are separate claims. The exact accepted GPS sections render on
+  the existing MapLibre/OpenFreeMap street map; a named trail appears only when recorded points
+  overlap public trail geometry strongly enough.
+- USGS discovery receives the same coarse, two-decimal nearby search point already used by Trails.
+  The precise route and its bounds are never sent to that source. Matching is deterministic and
+  local, capped at 180 evenly sampled route points.
+- A Strong match needs at least 80% of samples within 60 m, a median offset no greater than 35 m
+  and a 90th-percentile offset no greater than 75 m. The wider Possible gate is 60% within 100 m,
+  median at most 60 m and 90th percentile at most 125 m. Similar top candidates downgrade to
+  Possible instead of forcing certainty.
+- Runs need at least four accepted points and 120 m of measured movement. A place with only a
+  center pin may be described as a nearby running area within 1 km, but never as the run’s trail.
+  No qualifying evidence is a normal, visible result.
+- Public trail lookup failures do not hide the local trace. Street tiles necessarily request the
+  visible map area, but saved coordinates and overlay geometry are drawn locally and are not sent
+  in tile requests.
+- This is owner-only and observation-only for the first real-route review. It does not overwrite a
+  manual `routeLabel`, persist an automatic guess, or feed RunStyle Efficiency Gain yet. That gate
+  avoids contaminating the 20-run comparison trial before accuracy is known.
+
+Synthetic JVM coverage proves close matches, distant rejection, center-only non-claims,
+overlapping-name ambiguity, dateline handling and exact section gaps. Full Debug unit tests and the
+Debug Android-test Kotlin compile pass; three isolated emulator checks cover strong, nearby and
+unavailable result wording. The owner checklist calls detections trial-only/not-yet-used. The phone
+and public preview were not changed while Manley was running.

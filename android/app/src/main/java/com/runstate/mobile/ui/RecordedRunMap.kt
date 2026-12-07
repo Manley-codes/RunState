@@ -54,6 +54,7 @@ import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.log.Logger
 import org.maplibre.android.module.http.HttpRequestUtil
 import org.maplibre.android.maps.MapLibreMap
@@ -573,6 +574,17 @@ private class RecordedMapController(
         val coordinate = recordedMapAnchor(latest) ?: return
         if (!force && coordinate == lastCentered) return
         val readyMap = map ?: return
+        val completedRoute = latest?.takeIf { it.marker == null }?.sections.orEmpty().flatten()
+        if (completedRoute.size > 1) {
+            val bounds = LatLngBounds.Builder().includes(completedRoute.map { it.latLng() }).build()
+            view.post {
+                if (!destroyed) safely {
+                    readyMap.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, 52))
+                }
+            }
+            lastCentered = coordinate
+            return
+        }
         val zoom = if (force) RecordedMapConfig.INITIAL_ZOOM else readyMap.cameraPosition.zoom
         readyMap.moveCamera(CameraUpdateFactory.newLatLngZoom(coordinate.latLng(), zoom))
         lastCentered = coordinate

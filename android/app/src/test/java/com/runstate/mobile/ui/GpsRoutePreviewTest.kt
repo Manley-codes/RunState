@@ -27,6 +27,22 @@ class GpsRoutePreviewTest {
     }
 
     @Test
+    fun `history map keeps accepted coordinates exact and leaves recording gaps open`() {
+        val evidence = recordedRouteMapEvidenceFor(runId, listOf(
+            point(1, 29.7600, -95.3700),
+            point(2, 29.7610, -95.3690, segment = 120.0),
+            point(3, 0.0, 0.0, accepted = false, reason = "LOW_ACCURACY"),
+            point(4, 29.7620, -95.3680),
+            point(5, 29.7630, -95.3670, segment = 110.0)
+        ))
+
+        assertEquals(listOf(2, 2), evidence.sections.map { it.size })
+        assertEquals(29.7600, evidence.sections.first().first().latitude, 0.0)
+        assertEquals(-95.3670, evidence.sections.last().last().longitude, 0.0)
+        assertTrue(evidence.marker == null)
+    }
+
+    @Test
     fun `new anchor preserves pause and recovery gaps even with prior cumulative distance`() {
         val route = gpsRoutePreviewFor(runId, listOf(
             point(1, 29.7600, -95.3690),

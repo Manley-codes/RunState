@@ -97,6 +97,7 @@ import com.runstate.mobile.ui.ReflectionSpeaker
 import com.runstate.mobile.ui.completionAudioSessionFor
 import com.runstate.mobile.ui.CompletionAudioSession
 import com.runstate.mobile.ui.RunHistoryItem
+import com.runstate.mobile.ui.GpsRoutePreviewData
 import com.runstate.mobile.ui.RunHistoryScreen
 import com.runstate.mobile.ui.RunActivityRecapScreen
 import com.runstate.mobile.ui.HistoryRouteDisplay
@@ -120,10 +121,11 @@ import com.runstate.mobile.ui.historyItemFor
 import com.runstate.mobile.ui.weatherSummaryFor
 import com.runstate.mobile.ui.completionDateLabelFor
 import com.runstate.mobile.ui.savedRunReceiptFor
-import com.runstate.mobile.ui.gpsRoutePreviewFor
+import com.runstate.mobile.ui.recordedRouteDetailsFor
 import com.runstate.mobile.ui.historySplitsFor
 import com.runstate.mobile.ui.runUiModelFor
 import com.runstate.mobile.ui.theme.RunStateTheme
+import com.runstate.mobile.trails.RecordedRouteAnalyzer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -413,6 +415,7 @@ internal fun RunJourneyRoot(
 ) {
     // A preview/test may turn tools off, but no caller can enable them in a public build.
     val ownerToolsAvailable = BuildConfig.OWNER_TOOLS_ENABLED && ownerToolsEnabled
+    val recordedRouteLoader = rememberRecordedRouteLoader(database, ownerToolsAvailable)
 
     val hostedAccess = (reflectionConnection as? ReflectionConnectionState.Hosted)?.access
     val accessInfo = hostedAccess?.state?.collectAsState()?.value
@@ -688,8 +691,7 @@ internal fun RunJourneyRoot(
         recapRoute = HistoryRouteDisplay.Loading
         recapSplits = HistorySplitDisplay.Loading
         try {
-            val points = database.locationDao().pointsFor(id)
-            recapRoute = HistoryRouteDisplay.Ready(withContext(Dispatchers.Default) { gpsRoutePreviewFor(id, points) })
+            recapRoute = HistoryRouteDisplay.Ready(recordedRouteLoader(id))
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { recapRoute = HistoryRouteDisplay.Failed }
         try {
@@ -1703,10 +1705,7 @@ internal fun RunJourneyRoot(
             companySavingRunId = companySavingRunId,
             companyError = companyError,
             showRunStyleLab = ownerToolsAvailable,
-            routeLoader = { runId ->
-                val points = database.locationDao().pointsFor(runId)
-                withContext(Dispatchers.Default) { gpsRoutePreviewFor(runId, points) }
-            },
+            routeLoader = recordedRouteLoader,
             splitLoader = { runId ->
                 val snapshot = database.splitDao().snapshotFor(runId)
                 val rows = database.splitDao().rowsFor(runId)
@@ -2615,6 +2614,25 @@ internal fun RunCompleteSpeechEffect(
             deliveryCancelledCallback()
             // Consume this arrival attempt once; a missing engine never replays on resume.
         }
+    }
+}
+
+/** Keep Android/network setup and the route-loader lambda out of the near-limit journey method. */
+@Composable
+private fun rememberRecordedRouteLoader(
+    database: RunStateDatabase,
+    enabled: Boolean
+): suspend (String) -> GpsRoutePreviewData {
+    val context = LocalContext.current
+    val analyzer = remember(context, enabled) {
+        if (enabled) RecordedRouteAnalyzer(context.applicationContext) else null
+    }
+    return remember(database, analyzer) {
+        val loader: suspend (String) -> GpsRoutePreviewData = { runId ->
+            val points = database.locationDao().pointsFor(runId)
+            recordedRouteDetailsFor(runId, points, analyzer)
+        }
+        loader
     }
 }
 

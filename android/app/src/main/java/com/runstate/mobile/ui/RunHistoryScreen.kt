@@ -2579,7 +2579,7 @@ private fun HistoryRow(
                 }
                 if (item.isGpsRun) {
                     when (route) {
-                        is HistoryRouteDisplay.Ready -> GpsRoutePreview(route.data,
+                        is HistoryRouteDisplay.Ready -> RecordedRouteDetails(route.data,
                             Modifier.padding(top = 10.dp, bottom = 12.dp)
                                 .background(CompletionSurfaceTop, RoundedCornerShape(12.dp)).padding(12.dp),
                             coverage = item.telemetryCoverage)
@@ -2697,6 +2697,7 @@ private fun HistoryRow(
                         onEditEnergy = onEditEnergy,
                         onEditEffort = onEditEffort,
                         onEditCompany = onEditCompany,
+                        detectedRoute = (route as? HistoryRouteDisplay.Ready)?.data?.routeLocation,
                         modifier = Modifier.padding(top = 14.dp)
                     )
                 }
