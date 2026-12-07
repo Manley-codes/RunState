@@ -34,6 +34,14 @@ emulator Compose tests prove owner gating, transparent latest evidence, stage di
 visibility, preserved reflection text and pre-run intention/route entry. Full Android
 instrumentation was not rerun.
 
+The final same-version owner APK was installed in place on the Moto. Fresh before-install,
+after-install and after-UI-review snapshots have no changed/new tables or preferences: 84 completed
+runs, 22,023 location points, 34,788 music observations, five preference files, integrity OK and
+zero foreign-key violations. The phone accessibility tree confirms Set RunStyle context on Start.
+Activity confirms the owner Lab, engine v1 and 33 eligible GPS runs; no family has earned a stage
+from the existing evidence. The app was left on Start. No run, reflection, provider call or setting
+change was created for this verification.
+
 During the first physical-phone instrumentation attempt, Android's test install path rejected a
 version downgrade and unexpectedly left the main package unregistered. A private pre-test archive
 already existed. The matching version-code-4 owner build was immediately installed in place and
