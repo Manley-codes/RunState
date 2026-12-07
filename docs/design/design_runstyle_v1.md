@@ -7,6 +7,38 @@ metadata:
 
 **STATUS: BUILT AND VERIFIED July 10, 2026.**
 
+## December 6, 2026 — owner-only Android trial foundation
+
+The Android app now has a deliberately inspectable trial engine; this does not replace or silently
+rewrite the legacy Java V1 contract below. It recomputes from saved local activities and is exposed
+only when `OWNER_TOOLS_ENABLED` is true. Release/public users do not see it, no RunStyle profile is
+sent to a reflection provider, and there is no new schema or Settings switch.
+
+The first trial families are:
+- **Energy Lift:** the current before/after Energy questions, with a High start excluded from the
+  opportunity pool because the three-level scale cannot express a further lift. Missing answers are
+  non-opportunities, never failures.
+- **Efficiency Gain:** complete GPS plus the current 0–10 Foster Effort, the same intention and
+  normalized route, similar distance (`max(0.5 mi, 20%)`), within 180 days, at least two and at most
+  ten prior comparables. Support requires either Effort at least two points lower while pace remains
+  within 5%, or pace at least 3% faster while Effort remains within one point.
+- **Intent Match · experimental:** current Effort falls within an explicit first-pass range for the
+  saved intention: easy 0–3, steady 3–5, hard 5–10. This is intentionally labeled experimental and
+  may be replaced if real runs show that it is too broad or not meaningful.
+
+Stages retain the original 3/4 Early, 4/5 Forming and 6/7 Established thresholds. Evaluation is
+chronological and point-in-time. Activity's owner Lab shows every family's support/opportunity
+counts, the latest run's reasons, comparison count and stage advances. Expanding a run shows an
+owner-only characteristics checklist for GPS, intention, route, both Energy answers, Effort,
+company, shoes, weather and splits. Existing History editors can add/correct finish Energy, Effort
+and company. Starting Energy and intention remain pre-run facts; route correction is not yet added.
+
+This is a measurement foundation, not a positive-outcome guarantee. Facets, habit identity,
+notifications, public wording, persistent insight logs, feedback ratings, calories/nutrition and
+strength/recovery inputs remain out of scope until Manley's roughly 20-run field trial provides
+real evidence. Those future inputs should remain context first and must not automatically create a
+pattern or imply causation.
+
 All four implementation steps are complete and committed:
 - Step 1 added the context enums, `RunContext`, four persistence columns, console capture,
   AI/privacy documentation, legacy music inference, and tests.

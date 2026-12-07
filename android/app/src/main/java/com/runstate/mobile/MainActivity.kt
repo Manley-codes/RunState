@@ -1700,6 +1700,7 @@ internal fun RunJourneyRoot(
             onSelectCompany = ::saveRunCompany,
             companySavingRunId = companySavingRunId,
             companyError = companyError,
+            showRunStyleLab = ownerToolsAvailable,
             routeLoader = { runId ->
                 val points = database.locationDao().pointsFor(runId)
                 withContext(Dispatchers.Default) { gpsRoutePreviewFor(runId, points) }

@@ -5,6 +5,40 @@ metadata:
   type: project
 ---
 
+## December 6 owner-only Android RunStyle trial — implemented and installed
+
+Manley chose to start a roughly 20-run personal trial rather than wait for a complete public
+RunStyle product. Android now has a pure, deterministic local engine v1 with three inspectable
+families: Energy Lift, strict same-route/same-intention Efficiency Gain and explicitly experimental
+Intent Match. Energy Lift excludes High-start ceiling cases; missing data never becomes a negative
+opportunity. Efficiency requires complete GPS, current 0–10 Foster Effort, two prior comparables,
+similar distance, the same normalized route and intention, and meaningful pace/effort thresholds.
+Original 3/4, 4/5 and 6/7 stages remain. Chronological evaluation prevents future-run evidence from
+changing a past run's decision.
+
+Activity/History shows a RunStyle Lab only in owner-tools builds. It reports engine version,
+eligible-run count, all family counts/stages, and the latest run's exact reasons and comparison
+count. Each expanded run has an owner-only characteristics checklist covering GPS, intention,
+route, starting/finish Energy, Effort, company, shoes, weather and splits. Existing History editors
+can add or correct finish Energy, Effort and company without changing the saved reflection.
+Starting Energy and intention remain pre-run facts; route is currently view-only. Release users see
+none of this. There is no schema migration, provider input, Settings toggle, public-preview change,
+announcement or persistent insight ledger. Calories/nutrition, strength/recovery, facets and public
+UX remain deferred until field evidence supports them.
+
+Ten focused engine tests pass. Debug and Release JVM suites and both assemblies pass. Two focused
+emulator Compose tests prove owner gating, transparent latest evidence, stage display, checklist
+visibility and preserved reflection text. Full Android instrumentation was not rerun.
+
+During the first physical-phone instrumentation attempt, Android's test install path rejected a
+version downgrade and unexpectedly left the main package unregistered. A private pre-test archive
+already existed. The matching version-code-4 owner build was immediately installed in place and
+the archive restored through the package's private context. Before/restored/final snapshots match
+exactly: 84 runs, 22,023 location points, 34,788 music observations and all other tables plus five
+preference files; integrity passes with zero foreign-key violations. The phone-side temporary
+archive was removed. The new owner build is installed and opens with the recovered data. Future
+RunStyle UI instrumentation stays on the isolated emulator rather than using that phone test path.
+
 ## December 4 field repair — Android pause, voice and reflection recovery
 
 Manley's Moto run used an iPhone hotspot. He reported lost Spotify control after manual

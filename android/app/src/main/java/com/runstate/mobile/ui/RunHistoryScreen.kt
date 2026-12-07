@@ -1753,7 +1753,8 @@ internal fun RunHistoryScreen(
     autoPlayOnExpand: Boolean = com.runstate.mobile.BuildConfig.OWNER_TOOLS_ENABLED,
     onSelectCompany: (String, RunCompany?) -> Unit = { _, _ -> },
     companySavingRunId: String? = null,
-    companyError: Pair<String, String>? = null
+    companyError: Pair<String, String>? = null,
+    showRunStyleLab: Boolean = false
 ) {
     val listState = rememberLazyListState()
     val choices = if (showRecordingSources)
@@ -1952,6 +1953,9 @@ internal fun RunHistoryScreen(
     val energyFoundation = remember(items, isLoading, error) {
         if (isLoading || error != null) null else runnerEnergyFoundationFor(items)
     }
+    val runStyleReport = remember(availableItems, isLoading, error, showRunStyleLab) {
+        if (!showRunStyleLab || isLoading || error != null) null else runStyleReportFor(availableItems)
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -2092,6 +2096,9 @@ internal fun RunHistoryScreen(
                 } else if (filter != HistoryFilter.SAMPLES && stateInsight != null) {
                     item(key = "runner-state-insight") { RunnerStateInsightPanel(stateInsight) }
                 }
+                if (filter != HistoryFilter.SAMPLES && runStyleReport != null) {
+                    item(key = "runstyle-lab") { RunStyleLabPanel(runStyleReport) }
+                }
                 if (isLoading) {
                     item(key = "loading") {
                         HistoryMessage("Loading your saved runs…")
@@ -2161,6 +2168,8 @@ internal fun RunHistoryScreen(
                         effortSaving = effortSavingRunId == item.runId,
                         effortError = effortError?.takeIf { it.first == item.runId }?.second,
                         onEditEnergy = { editingEnergyRunId = item.runId },
+                        showRunStyleChecklist = showRunStyleLab,
+                        runStyleEvaluation = runStyleReport?.evaluations?.get(item.runId),
                         energySaving = energySavingRunId == item.runId,
                         energyError = energyError?.takeIf { it.first == item.runId }?.second,
                         route = route?.takeIf { it.first == item.runId }?.second,
@@ -2399,6 +2408,8 @@ private fun HistoryRow(
     effortSaving: Boolean,
     effortError: String?,
     onEditEnergy: () -> Unit,
+    showRunStyleChecklist: Boolean,
+    runStyleEvaluation: com.runstate.mobile.runstyle.RunStyleRunEvaluation?,
     energySaving: Boolean,
     energyError: String?,
     route: HistoryRouteDisplay?,
@@ -2678,6 +2689,16 @@ private fun HistoryRow(
                 }
                 if (effortError != null) {
                     Text(effortError, color = rowInk, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                if (showRunStyleChecklist) {
+                    RunStyleCharacteristicsChecklist(
+                        item = item,
+                        evaluation = runStyleEvaluation,
+                        onEditEnergy = onEditEnergy,
+                        onEditEffort = onEditEffort,
+                        onEditCompany = onEditCompany,
+                        modifier = Modifier.padding(top = 14.dp)
+                    )
                 }
                 if (item.isTestData) {
                     Text(
